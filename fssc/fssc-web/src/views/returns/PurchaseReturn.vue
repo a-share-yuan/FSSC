@@ -256,7 +256,8 @@ async function loadCompanies() {
   try {
     const tree = await orgApi.companyTree()
     const flat = []
-    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label }); if (n.children?.length) walk(n.children) })
+    // 名称缺失时回退为「编码 xxx」，避免下拉只显示裸 ID
+    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label || `编码 ${n.id}` }); if (n.children?.length) walk(n.children) })
     walk(tree)
     companies.value = flat
   } catch (e) {
@@ -360,7 +361,8 @@ async function load() {
 
 function openCreate() {
   editing.value = false
-  Object.assign(form, { id: null, vendorCode: '', vendorName: '', companyId: 1, billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
+  // 默认取登录人所属公司，不再硬编码 1
+  Object.assign(form, { id: null, vendorCode: '', vendorName: '', companyId: store.user?.companyId || null, billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
   openDialog()
 }
 
@@ -458,7 +460,7 @@ async function doSave() {
     }
     const lines = filled.map(l => ({ ...l, amount: Number(l.amount) || 0, qty: Number(l.qty) || 0, price: Number(l.price) || 0, taxRate: Number(l.taxRate) || 0 }))
     // 表头税额不再吃空输入框（原 form.taxAmount 无输入框恒兜 0），按明细派生回写
-    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || 1, lines }
+    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || store.user?.companyId || null, lines }
     try {
       if (editing.value) await returnApi.purUpdate(form.id, body)
       else await returnApi.purCreate(body)

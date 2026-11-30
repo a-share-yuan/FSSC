@@ -274,7 +274,13 @@ public class VoucherService {
         } catch (Exception ex) {
             log.warn("解析租户默认公司失败 tenantId={}: {}", tenantId, ex.getMessage());
         }
-        return 1L;
+        // 租户无公司主体时，退回当前登录人的纳税主体；都没有则显式失败，不再静默落公司 1
+        LoginUser current = UserContext.get();
+        if (current != null && current.getCompanyId() != null) {
+            return current.getCompanyId();
+        }
+        throw new BizException(ErrorCode.PARAM_INVALID,
+                "租户 " + tenantId + " 下未找到公司主体，且当前上下文无纳税主体，禁止回退公司 1 生成凭证");
     }
 
     /**
@@ -4425,20 +4431,25 @@ public class VoucherService {
      *  <li>CHECK_DIFF: 借/贷 存货(1405) / 贷/借 待处理财产损溢(1901)</li>
      * </ul>
      */
-    public Long generateStockCostVoucher(StockCostSettle settle, String settleType) {
+    public Long generateStockCostVoucher(StockCostSettle settle, String settleType, Long companyId) {
         if (settle == null || settle.getTotalAmount() == null || settle.getTotalAmount().signum() == 0) {
             log.info("存货成本结转 {} 金额为0，跳过凭证生成", settleType);
             return null;
         }
+        if (companyId == null) {
+            // 原来写死公司 1：多法人下会把成本凭证记到 1 号主体账上
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "存货成本结转无法确定所属公司（stock_move.company_id 缺失），不生成凭证");
+        }
         BigDecimal amt = settle.getTotalAmount();
         Long tenantId = TenantContext.getTenantId();
         int[] ym = parsePeriodYm(settle.getPeriod());
-        LocalDate today = landingDate(1L, ym == null ? null : ym[0], ym == null ? null : ym[1]);
+        LocalDate today = landingDate(companyId, ym == null ? null : ym[0], ym == null ? null : ym[1]);
         OpVoucher v = new OpVoucher();
         v.setTenantId(tenantId);
         v.setVoucherNo(nextStockVoucherNo());
         v.setVoucherWord("JOURNAL");
-        v.setCompanyId(1L);
+        v.setCompanyId(companyId);
         v.setPeriodYear(today.getYear());
         v.setPeriodMonth(today.getMonthValue());
         v.setVoucherDate(today);

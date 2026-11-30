@@ -633,11 +633,11 @@ async function load() {
       rows.value = d.list || []
       total.value = Number(d.total || 0)
     } else if (tab.value === 'balance') {
-      balance.value = await glApi.balance(companyId.value || 1, year.value, month.value) || []
+      balance.value = await glApi.balance(companyId.value || store.user?.companyId || null, year.value, month.value) || []
     } else if (tab.value === 'voucher') {
       await loadVouchers()
     } else {
-      trial.value = await glApi.trial(companyId.value || 1, year.value, month.value, includeUnposted.value)
+      trial.value = await glApi.trial(companyId.value || store.user?.companyId || null, year.value, month.value, includeUnposted.value)
     }
   } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
 }

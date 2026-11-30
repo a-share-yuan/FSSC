@@ -172,7 +172,8 @@ async function loadCompanies() {
   try {
     const tree = await orgApi.companyTree()
     const flat = []
-    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label }); if (n.children?.length) walk(n.children) })
+    // 名称缺失时回退为「编码 xxx」，否则 el-select 只显示裸 ID（曾出现所属公司显示“1”）
+    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label || `编码 ${n.id}` }); if (n.children?.length) walk(n.children) })
     walk(tree)
     companies.value = flat
   } catch (e) {
@@ -275,7 +276,8 @@ async function load() {
 
 function openCreate() {
   editing.value = false
-  Object.assign(form, { id: null, customerCode: '', customerName: '', companyId: 1, billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
+  // 默认取登录人所属公司，不再硬编码 1（否则 33 公司的人建单后自己列表看不到，见 D-G4-02）
+  Object.assign(form, { id: null, customerCode: '', customerName: '', companyId: store.user?.companyId || null, billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
   snapshotForm()
   formVisible.value = true
 }
@@ -297,7 +299,7 @@ async function doSave() {
       return
     }
     const lines = (form.lines || []).map(l => ({ ...l, amount: Number(l.amount) || 0, qty: Number(l.qty) || 0, price: Number(l.price) || 0, taxRate: Number(l.taxRate) || 0 }))
-    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || 1, lines }
+    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || store.user?.companyId || null, lines }
     try {
       if (editing.value) await returnApi.saleUpdate(form.id, body)
       else await returnApi.saleCreate(body)

@@ -168,11 +168,11 @@ public class GlPeriodOpsController {
     }
 
     /**
-     * 检查校验清单的建/查公司范围与月结 close 逐字对齐（GlMonthCloseService:248 comp = companyId != null ? companyId : 1L）：
-     * 显式入参 → 1。此处若改成取登录主体公司，清单会建在 A 公司、校验口查的是 B 公司，校验永远过不去。
+     * 检查校验清单的建/查公司范围与月结 close 逐字对齐（GlMonthCloseService.close：
+     * 显式入参 → 当前登录人的纳税主体）：清单与校验必须落在同一公司，否则校验永远过不去。
      */
     private Long resolveCheckCompany(Long companyId) {
-        return companyId != null ? companyId : 1L;
+        return companyId != null ? companyId : UserContext.requireCompanyId();
     }
 
     /** 期间必输且必须是 6 位 yyyyMM（gl_close_check_item.period varchar(6)，与月结入库规则一致） */

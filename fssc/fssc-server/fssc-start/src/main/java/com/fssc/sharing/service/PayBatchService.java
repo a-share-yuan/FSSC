@@ -606,7 +606,12 @@ public class PayBatchService {
             OpPayBatch b = new OpPayBatch();
             // 公司（从付款记录关联单据取）——先算出来，出账账户要按公司取默认账户，来源分类也按它判定
             ExpBill b1 = first.getBillId() == null ? null : expBillMapper.selectById(first.getBillId());
-            Long companyId = b1 == null || b1.getCompanyId() == null ? 1L : b1.getCompanyId();
+            // 公司只认源单据真值：回退公司 1 会把别的主体的付款批次挂到 1 号主体账下，宁缺不造
+            if (b1 == null || b1.getCompanyId() == null) {
+                log.warn("自动组批跳过付款记录 id={}（源报销单缺失或未落公司，无法确定付款主体）", first.getId());
+                continue;
+            }
+            Long companyId = b1.getCompanyId();
             // 溯源：单源付款（组内全部来自同一报销单）回填 source_doc_id，便于"付款批次→源单据"联查；
             // 多源（不同报销单合并付款）保持 AUTO_GROUP，不强行填单 id（批次级汇总无法单值溯源）
             boolean singleSource = e.getValue().stream().map(ExpBillPayment::getBillId)

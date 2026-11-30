@@ -295,7 +295,7 @@ public class SaleReturnService {
      *
      * <p>只按入参过滤的话，既无数据范围也不封顶；{@code /export} 传
      * {@code Integer.MAX_VALUE} 调用本方法，等于"凭一个 companyId 就能整表拉走"。
-     * 现按 data_scope 五级办结（退货单无部门/经办人列，故只到公司级，其余级别降级本公司）。</p>
+     * 现按 data_scope 五级办结：SELF（仅本人）按 {@code create_by} 过滤；DEPT 两档无部门列降级本公司。</p>
      */
     @DataScope("销售退货列表数据范围")
     public PageResult<SaleReturn> page(long pageNum, long pageSize, Long companyId, String customerCode,
@@ -309,7 +309,9 @@ public class SaleReturnService {
         if (keyword != null && !keyword.isBlank()) {
             q.and(w -> w.like(SaleReturn::getBillNo, keyword).or().like(SaleReturn::getCustomerName, keyword));
         }
-        DataScopeKit.apply(q, SaleReturn::getCompanyId, null, null);
+        // SELF（仅本人）必须落到 create_by：此前 owner 列传 null，SELF 档被迫降级成"本公司"，
+        // 制单人所属公司(33)与单据所属公司(1)不一致时，本人建的单在列表里恒不可见（D-G4-02）。
+        DataScopeKit.apply(q, SaleReturn::getCompanyId, null, SaleReturn::getCreateBy);
         q.orderByDesc(SaleReturn::getId);
         Page<SaleReturn> p =
                 mapper.selectPage(new Page<>(pageNum, pageSize), q);

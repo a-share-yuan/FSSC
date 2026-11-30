@@ -69,7 +69,7 @@ public class ArMonthCloseService {
         if (!ArMonthClose.T_COST.equals(closeType)) {
             closeType = ArMonthClose.T_RECEIVABLE;
         }
-        Long cid = companyId == null ? 1L : companyId;
+        Long cid = companyId != null ? companyId : UserContext.requireCompanyId();
         Long exists = mapper.selectCount(new LambdaQueryWrapper<ArMonthClose>()
                 .eq(ArMonthClose::getCompanyId, cid)
                 .eq(ArMonthClose::getPeriod, period)
@@ -399,7 +399,7 @@ public class ArMonthCloseService {
     /** 账期关闭判定（蓝图规则6.5：关闭账期不允许再录入当月业务）。 */
     public boolean isClosed(Long companyId, String period) {
         Long n = mapper.selectCount(new LambdaQueryWrapper<ArMonthClose>()
-                .eq(ArMonthClose::getCompanyId, companyId == null ? 1L : companyId)
+                .eq(ArMonthClose::getCompanyId, companyId != null ? companyId : UserContext.requireCompanyId())
                 .eq(ArMonthClose::getPeriod, period)
                 .eq(ArMonthClose::getStatus, ArMonthClose.ST_CLOSED));
         return n != null && n > 0;

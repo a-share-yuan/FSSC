@@ -357,7 +357,7 @@ public class ApMonthCloseService {
     /** 协同冻结判定（供付款/对账通道拦截）：该公司当期存在未完成关账单且 scpFrozen=1。 */
     public boolean isFrozen(Long companyId, String period) {
         Long n = mapper.selectCount(new LambdaQueryWrapper<ApMonthClose>()
-                .eq(ApMonthClose::getCompanyId, companyId == null ? 1L : companyId)
+                .eq(ApMonthClose::getCompanyId, companyId != null ? companyId : UserContext.requireCompanyId())
                 .eq(period != null, ApMonthClose::getPeriod, period)
                 .eq(ApMonthClose::getScpFrozen, 1)
                 .notIn(ApMonthClose::getStatus, ApMonthClose.ST_CLOSED, ApMonthClose.ST_VOID));

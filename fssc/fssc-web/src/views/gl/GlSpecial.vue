@@ -519,7 +519,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { readBillDeepLink } from '../../utils/bizEntry'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { glexApi, glApi, orgApi, mdApi, masterApi, periodApi } from '../../api'
+import { glexApi, glApi, orgApi, mdApi, masterApi, periodApi, store } from '../../api'
 // 月结检查校验三端点与计提落账挂接核查端点未收进 api.js（该文件为多页共享面，暂不改动），
 // 走本仓库既有的复用路径——request.js 再导出的同一个 http 实例（baseURL /api、鉴权头、响应解包与 api.js 完全一致），
 // TaxDiffTab/ArchiveBoard/CorpPay 等页即用此法。
@@ -1034,8 +1034,9 @@ const ccQuery = computed(() => {
 })
 const checkPeriodLabel = computed(() => (ccQuery.value ? ccQuery.value.period : t('gl.special.noPeriod')))
 const mcCompLabel = computed(() => {
-  const id = mcForm.value.companyId || 1
-  const c = companies.value.find((x) => String(x.id) === String(id))
+  // 未选公司时显示“本公司”，不再默认拿公司 1 的名称冒充
+  const id = mcForm.value.companyId || store.user?.companyId
+  const c = id ? companies.value.find((x) => String(x.id) === String(id)) : null
   return c ? c.name : t('gl.special.ownCompany')
 })
 function isCcDone(row) { return String(row?.status || '').toUpperCase() === 'DONE' }
