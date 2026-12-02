@@ -37,8 +37,9 @@ public class PurchaseController {
                                                  @RequestParam(defaultValue = "10") long pageSize,
                                                  @RequestParam(required = false) String keyword,
                                                  @RequestParam(required = false) String status,
-                                                 @RequestParam(required = false, defaultValue = "false") boolean receivable) {
-        return Result.success(purchaseService.orderPage(pageNum, pageSize, keyword, status, receivable));
+                                                 @RequestParam(required = false, defaultValue = "false") boolean receivable,
+                                                 @RequestParam(required = false) Long contractId) {
+        return Result.success(purchaseService.orderPage(pageNum, pageSize, keyword, status, receivable, contractId));
     }
 
     /**

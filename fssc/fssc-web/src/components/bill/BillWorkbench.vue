@@ -171,7 +171,7 @@
 
           <el-card v-if="pay" header="合同 / 往来单位" style="margin-top: 12px">
             <!-- 合同/往来单位均为 clearable 选填引用（customerId 与主表单同源，由主表单校验），
-                 挂空规则数组只为纳入中央框架视野，不做强制校验 -->
+                 挂空规则数组只为纳入中央框架门禁视野，不做强制校验 -->
             <el-form ref="billExtraFormRef" :model="b.form.bill" :rules="billExtraRules" label-width="90px" size="default">
               <el-form-item label="合同">
                 <el-select v-model="b.form.bill.contractId" filterable clearable style="width:100%">

@@ -3,6 +3,7 @@ package com.fssc.workflow.action;
 import com.fssc.audit.service.AuditTrailService;
 import com.fssc.contract.entity.ContContract;
 import com.fssc.contract.mapper.ContContractMapper;
+import com.fssc.contract.service.ContractService;
 import com.fssc.sharing.service.VoucherService;
 import com.fssc.workflow.event.WfBizAction;
 import com.fssc.workflow.event.WfProcessEndedEvent;
@@ -25,6 +26,7 @@ import java.util.Set;
 public class ContractBizAction implements WfBizAction {
 
     private final ContContractMapper contContractMapper;
+    private final ContractService contractService;
     private final VoucherService voucherService;
     /** 审计扩面：审批最终状态状态跃迁记录 */
     private final AuditTrailService auditTrailService;
@@ -58,7 +60,9 @@ public class ContractBizAction implements WfBizAction {
             String oldStatus = contract.getStatus();
             ContContract upd = new ContContract();
             upd.setId(contractId);
-            upd.setStatus(Boolean.TRUE.equals(event.getApproved()) ? "APPROVED" : "REJECTED");
+            // 与直批腿（ContractService.approve）同口径：流程审批通过即「已生效」，
+            // 否则状态落在枚举外的 APPROVED，前端只能显示原始码、且合同台账/后续引用判据不一致
+            upd.setStatus(Boolean.TRUE.equals(event.getApproved()) ? "EFFECTIVE" : "REJECTED");
             contContractMapper.updateById(upd);
             Map<String, Object> auditBefore = new LinkedHashMap<>();
             auditBefore.put("status", oldStatus);
@@ -71,6 +75,12 @@ public class ContractBizAction implements WfBizAction {
             // 生成合同凭证（generateByContract 原先没有调用方）
             if (Boolean.TRUE.equals(event.getApproved())) {
                 try {
+                    // 与直批腿一致：固定金额合同按费用类型冻结预算（流程腿原先漏冻结）
+                    contractService.freezeBudgetOnFlowApproved(contractId);
+                } catch (Exception bex) {
+                    log.error("合同 {} 预算冻结失败（不影响审批结果）: {}", contractId, bex.getMessage(), bex);
+                }
+                try {
                     // ②：带回流程实例号 ⇒ 凭证 proc_inst_id 回溯列不再留 NULL
                     voucherService.generateByContract(contractId, event.getProcInstId());
                 } catch (Exception vex) {
@@ -79,7 +89,7 @@ public class ContractBizAction implements WfBizAction {
             }
             log.info("合同 {} 审批{}: DRAFT → {}", contract.getContractNo(),
                     Boolean.TRUE.equals(event.getApproved()) ? "通过" : "驳回",
-                    Boolean.TRUE.equals(event.getApproved()) ? "APPROVED" : "REJECTED");
+                    Boolean.TRUE.equals(event.getApproved()) ? "EFFECTIVE" : "REJECTED");
         } catch (Exception ex) {
             log.error("合同 {} 审批收尾失败: {}", contractId, ex.getMessage(), ex);
         }

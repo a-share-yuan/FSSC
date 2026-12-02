@@ -305,11 +305,15 @@ const IMG_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'jfif']
 async function getFileUrl(fileId) {
   if (!fileId) return null
   try {
-    const detail = await fileApi.detail(fileId) || {}
+    // silent：缩略图/预览是「有就显示、没有就留白」的装饰性取数。
+    // 历史批次的页记录可能指向已被清理的 sys_file 行（孤儿 fileId），
+    // 不静默时进页面会连弹数条「参数校验失败：文件不存在: N」红 toast，
+    // 而页面本身完全正常（V5 人工测试 8.1a/DEF-09）。
+    const detail = await fileApi.detail(fileId, { silent: true }) || {}
     const name = detail.fileName || String(fileId)
     const suffix = (detail.fileSuffix || (name.split('.').pop() || '')).toLowerCase()
     if (!IMG_EXTS.includes(suffix)) return null
-    const token = await fileApi.createToken(fileId)
+    const token = await fileApi.createToken(fileId, { silent: true })
     // 令牌签发异常时服务端曾回 data:null，此处绝不能拼 download?token=null
     // ——浏览器只会得到 400「令牌无效」，预览静默"加载失败"且用户无从重试；显式失败并给可重试提示。
     if (!token || String(token).trim() === '' || String(token) === 'null') {

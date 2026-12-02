@@ -20,7 +20,7 @@ import java.time.ZoneId;
  * 一旦引入"消息队列模式"，同一套投影就出现了第二条执行路径（同步内联 / 异步消费）——
  * 两条路径各写一份子逻辑＝双账漂移迟早重现。故投影动作<b>只此一份</b>：
  * <ul>
- *   <li>同步模式：{@code WfMirrorProjectionListener} 构造 {@link WfProjectionEvent} 后<b>内联调用</b>本类；</li>
+ *   <li>同步模式：{@code WfMirrorProjectionListener} 构造 {@link WfProjectionEvent} 后<b>内集成验证用</b>本类；</li>
  *   <li>消息队列模式：监听器把同一信封投进 {@code wf_process_outbox}，由 {@code WfOutboxConsumerJob}
  *       取出后调用本类<b>同一方法</b>。</li>
  * </ul>

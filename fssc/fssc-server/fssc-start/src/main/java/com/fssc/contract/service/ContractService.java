@@ -207,6 +207,14 @@ public class ContractService {
         }
     }
 
+    /**
+     * 流程审批通过收尾（ContractBizAction 调用）：与直批腿同口径冻结预算。
+     * 状态跃迁（APPROVING→EFFECTIVE）与凭证由调用方完成，本方法只补预算冻结。
+     */
+    public void freezeBudgetOnFlowApproved(Long id) {
+        freezeBudget(require(id));
+    }
+
     public void reject(Long id) {
         ContContract c = require(id);
         if (!"APPROVING".equals(c.getStatus())) throw new BizException(ErrorCode.PARAM_INVALID, "仅审批中可驳回");

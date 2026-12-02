@@ -44,4 +44,11 @@ public class GlJournalEntry extends TenantAuditBase {
     private Long budgetItemId;
     /** 预算占用状态：OCCUPIED 已申请占用 / RELEASED 已冲回 / NONE 未匹配预算行未占用 / null 本类型不涉预算 */
     private String budgetOccupyStatus;
+
+    // ── 预提/待摊「下推报销核销」维度（仅 ACCRUAL/DEFER 用） ──
+
+    /** 核销状态：UNWRITTEN 未核销 / PARTIAL 部分核销 / WRITTEN 已核销 / null 本类型不涉核销 */
+    private String writeOffStatus;
+    /** 已核销金额（下推报销提交时按实际报销额累计） */
+    private java.math.BigDecimal writeOffAmount;
 }

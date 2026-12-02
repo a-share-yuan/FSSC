@@ -58,7 +58,7 @@
           <el-col :span="12"><el-form-item label="供应商名称">
             <el-input v-model="form.vendorName" readonly placeholder="选供应商代码后按主数据自动带出" />
           </el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="所属公司">
+          <el-col :span="8"><el-form-item label="所属公司" required>
             <el-select v-model="form.companyId" filterable clearable placeholder="请选择公司" style="width:100%">
               <el-option v-for="c in companies" :key="c.id" :label="c.name" :value="c.id" />
             </el-select>
@@ -256,8 +256,7 @@ async function loadCompanies() {
   try {
     const tree = await orgApi.companyTree()
     const flat = []
-    // 名称缺失时回退为「编码 xxx」，避免下拉只显示裸 ID
-    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label || `编码 ${n.id}` }); if (n.children?.length) walk(n.children) })
+    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label }); if (n.children?.length) walk(n.children) })
     walk(tree)
     companies.value = flat
   } catch (e) {
@@ -359,10 +358,21 @@ async function load() {
   } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
 }
 
-function openCreate() {
+/**
+ * 新建默认「所属公司」＝登录人公司，集团岗取公司树第一家。
+ * 不能写死 1：公司下拉已按数据范围裁剪，默认值不在选项里会显示为空却能提交，
+ * 单据落到总部后建单人按本公司过滤就"保存成功但看不到"（2026-12-01 G4.2 同源）。
+ */
+function defaultCompanyId() {
+  const mine = store.user?.companyId
+  if (mine && (!companies.value.length || companies.value.some((c) => c.id === mine))) return mine
+  return companies.value[0]?.id ?? null
+}
+
+async function openCreate() {
   editing.value = false
-  // 默认取登录人所属公司，不再硬编码 1
-  Object.assign(form, { id: null, vendorCode: '', vendorName: '', companyId: store.user?.companyId || null, billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
+  if (!companies.value.length) await loadCompanies()
+  Object.assign(form, { id: null, vendorCode: '', vendorName: '', companyId: defaultCompanyId(), billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
   openDialog()
 }
 
@@ -458,9 +468,11 @@ async function doSave() {
       ElMessage.warning(`表头金额（${headAmt.toFixed(2)}）须等于明细合计（${sumAmt.toFixed(2)}），尾差 ≤0.01`)
       return
     }
+    // 所属公司必填：不兜底成 1（见 defaultCompanyId 注释）
+    if (!form.companyId) { ElMessage.warning('请选择所属公司'); return }
     const lines = filled.map(l => ({ ...l, amount: Number(l.amount) || 0, qty: Number(l.qty) || 0, price: Number(l.price) || 0, taxRate: Number(l.taxRate) || 0 }))
     // 表头税额不再吃空输入框（原 form.taxAmount 无输入框恒兜 0），按明细派生回写
-    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || store.user?.companyId || null, lines }
+    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || null, lines }
     try {
       if (editing.value) await returnApi.purUpdate(form.id, body)
       else await returnApi.purCreate(body)

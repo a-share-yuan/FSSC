@@ -207,5 +207,36 @@
             </plugin>
         </plugins>
     </build>
+
+    <!-- 通用静态分析器：独立 profile，默认不激活。
+         本地换包走 mvn -o 离线（离线仓库无 spotbugs 插件，强绑 build 会破坏打包），
+         故只在 CI（有网）用 -Pstatic-analysis 激活；report-only 不阻断构建，
+         待存量噪声清理完再在 CI 侧升级为阻断。 -->
+    <profiles>
+        <profile>
+            <id>static-analysis</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>com.github.spotbugs</groupId>
+                        <artifactId>spotbugs-maven-plugin</artifactId>
+                        <version>4.8.6.4</version>
+                        <configuration>
+                            <effort>Max</effort>
+                            <threshold>High</threshold>
+                            <failOnError>false</failOnError>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <goals>
+                                    <goal>check</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
 

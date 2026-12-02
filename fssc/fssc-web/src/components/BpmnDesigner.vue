@@ -78,6 +78,11 @@
         <span class="legend-dot" style="background:#eceff1"></span>系统自动
         <span class="legend-dot" style="background:#fff3e0"></span>网关
         <span class="legend-dot" style="background:#e1f5e8"></span>{{ $t('BpmnDesigner.main.Start') }}</span>
+      <span class="status-item legend" v-if="readonly && markers.length">
+        <span class="legend-dot" style="background:#e1f5e8;border:1px solid #67c23a"></span>已办
+        <span class="legend-dot" style="background:#e6f1ff;border:1px solid #409eff"></span>当前
+        <span class="legend-dot" style="background:#fde2e2;border:1px solid #f56c6c"></span>驳回
+      </span>
     </div>
 
     <!-- UC03 财务节点快捷配置：选中节点后显示 -->
@@ -145,7 +150,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
+import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ZoomIn, ZoomOut, Aim, FullScreen, Setting, Check,
@@ -172,6 +177,8 @@ const props = defineProps({
   // 只读模式：仅渲染流程图 + 缩放/适应视图；隐藏调色板、工具栏、属性面板与节点快捷配置条
   // （用于「流程配置」页的「流程图」页签——只有 wf:model:update 才允许编辑绘制）
   readonly: { type: Boolean, default: false },
+  // 运行状态标色（只读预览用）：[{ id: BPMN元素id, marker: 'wf-node-done'|'wf-node-current'|'wf-node-rejected' }]
+  markers: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['update:modelValue', 'saved'])
 
@@ -465,6 +472,7 @@ async function render(xml) {
     tryZoomFit()
     colorizeNodes()
     upgradeExistingTasks()
+    applyMarkers()
     updateZoomState()
     updateElementCount()
   } catch (e) {
@@ -475,6 +483,7 @@ async function render(xml) {
         tryZoomFit()
         colorizeNodes()
         upgradeExistingTasks()
+        applyMarkers()
         updateZoomState()
         updateElementCount()
         error.value = '原流程图缺少图形位置信息，已按节点顺序自动排版；保存后布局会一并写回'
@@ -493,6 +502,28 @@ async function render(xml) {
     }
   }
 }
+
+// 运行状态标色：先清旧标记再按传入清单打标；图里不存在的节点键直接跳过（老版本实例 fail-open 只展示不标色）
+const MARKER_CLASSES = ['wf-node-done', 'wf-node-current', 'wf-node-rejected']
+function applyMarkers() {
+  if (!modeler) return
+  try {
+    const canvas = modeler.get('canvas')
+    const registry = modeler.get('elementRegistry')
+    registry.forEach((el) => {
+      MARKER_CLASSES.forEach((c) => { try { canvas.removeMarker(el.id, c) } catch (e) { /* ignore */ } })
+    })
+    for (const m of props.markers || []) {
+      if (!m || !m.id || !MARKER_CLASSES.includes(m.marker)) continue
+      if (!registry.get(m.id)) continue
+      canvas.addMarker(m.id, m.marker)
+    }
+  } catch (e) { /* 标色失败不影响看图 */ }
+}
+
+// 只读预览跟随数据刷新（审批端展开行异步取 XML）；编辑态不监听，避免重置建模撤销栈（FlowConfig 靠 :key 重挂载）
+watch(() => props.modelValue, (xml) => { if (props.readonly) render(xml) })
+watch(() => props.markers, () => applyMarkers(), { deep: true })
 
 // UC03 节点财务属性配置
 // 前 11 项是费用报销域的常用角色（保留中文简称，比 sys_role.role_name 更好读）；
@@ -1106,6 +1137,27 @@ onBeforeUnmount(() => {
   display: inline-flex; align-items: center; justify-content: center;
   width: 15px; height: 15px;
   border-radius: 50%; background: #e6f1ff; color: #409eff; font-size: 11px; cursor: help;
+}
+
+/* ===== 运行状态标色（审批端只读预览）：已办绿 / 当前蓝 / 驳回红 ===== */
+/* bpmn-js 图形本体是内联 style，须 !important；.djs-shape 同类名提高优先级压过通用深色规则 */
+.canvas :deep(.djs-shape.wf-node-done .djs-visual > :first-child) {
+  fill: #e1f5e8 !important; stroke: #67c23a !important;
+}
+.canvas :deep(.djs-shape.wf-node-current .djs-visual > :first-child) {
+  fill: #e6f1ff !important; stroke: #409eff !important; stroke-width: 2px !important;
+}
+.canvas :deep(.djs-shape.wf-node-rejected .djs-visual > :first-child) {
+  fill: #fde2e2 !important; stroke: #f56c6c !important;
+}
+html.dark .canvas :deep(.djs-shape.wf-node-done .djs-visual > :first-child) {
+  fill: #1c3a26 !important; stroke: #67c23a !important;
+}
+html.dark .canvas :deep(.djs-shape.wf-node-current .djs-visual > :first-child) {
+  fill: #17304f !important; stroke: #409eff !important; stroke-width: 2px !important;
+}
+html.dark .canvas :deep(.djs-shape.wf-node-rejected .djs-visual > :first-child) {
+  fill: #43222a !important; stroke: #f56c6c !important;
 }
 
 /* ===== 深色模式：bpmn-js 自带白底画布/调色板/属性面板 ===== */

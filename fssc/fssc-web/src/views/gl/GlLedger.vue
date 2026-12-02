@@ -104,7 +104,9 @@
         </el-table-column>
         <el-table-column :label="$t('gl.ledger.colEndDirection')" width="90" align="center">
           <template #default="{ row }">
-            <el-tag :type="row.direction === 'DEBIT' ? 'danger' : 'success'" size="small">{{ row.direction === 'DEBIT' ? t('gl.ledger.debitShort') : t('gl.ledger.creditShort') }}</el-tag>
+            <!-- 期末借贷均为 0 时方向应为「平」，不能显示成「借 0.00」 -->
+            <el-tag v-if="isFlatRow(row)" type="info" size="small">{{ t('gl.ledger.flat') }}</el-tag>
+            <el-tag v-else :type="row.direction === 'DEBIT' ? 'danger' : 'success'" size="small">{{ row.direction === 'DEBIT' ? t('gl.ledger.debitShort') : t('gl.ledger.creditShort') }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="endDebit" :label="$t('gl.ledger.colEndDebit')" width="130" align="right" sortable>
@@ -122,14 +124,19 @@
     <!-- 凭证台账（过账状态 + 批量过账 + 制审分离） -->
     <template v-else-if="tab === 'voucher'">
       <el-row :gutter="12" style="margin-bottom: 10px; align-items: center">
-        <el-col :span="8">
+        <el-col :span="5">
           <el-select v-model="voucherStatus" :placeholder="$t('gl.ledger.colPostStatus')" clearable style="width: 100%" @change="runQuery">
             <el-option :label="$t('gl.ledger.stUnposted')" value="DRAFT" />
             <el-option :label="$t('gl.ledger.stPosted')" value="POSTED" />
             <el-option :label="$t('gl.ledger.stVoided')" value="VOID" />
           </el-select>
         </el-col>
-        <el-col :span="16">
+        <el-col :span="7">
+          <!-- P2-09：台账原先只能按状态筛，找「某张单的凭证」只能逐页肉眼翻；按凭证号/摘要关键字后端过滤 -->
+          <el-input v-model="voucherKeyword" :placeholder="$t('gl.ledger.phKeyword')" clearable
+                    :prefix-icon="Search" @keyup.enter="runQuery" @clear="runQuery" />
+        </el-col>
+        <el-col :span="12">
           <!-- 这里原本还有一只「查询」按钮（与表头那只同名、同 @click），同屏两只 → 已去除。
                过账状态、公司、年度、月度统一由表头「查询」提交；本页签改状态筛选时自动重取，少一次点击。 -->
           <el-tooltip v-if="canPost" :content="$t('gl.ledger.msgPickPostable')" placement="top" :disabled="postableRows.length > 0">
@@ -146,6 +153,7 @@
         {{ $t('gl.ledger.hintUnsettled', { v1: unsettledLegCount }) }}</div>
       <!-- 凭证台账排序同为服务端 custom（凭证号/摘要两列白名单） -->
       <el-table ref="voucherTableRef" :data="voucherRows" size="small" border stripe v-loading="loading" :max-height="520"
+                show-summary :summary-method="voucherSummaryMethod"
                 @selection-change="handleVoucherSelectionChange" @sort-change="onVoucherSortChange">
         <el-table-column type="selection" width="45" />
         <el-table-column prop="voucherNo" :label="$t('gl.ledger.fieldVoucherNo')" width="170" fixed sortable="custom" />
@@ -200,6 +208,9 @@
           <el-empty :description="$t('common.empty')" />
         </template>
       </el-table>
+      <div v-if="voucherSum.truncated && voucherRows.length" style="margin-top: 8px; color: #e6a23c; font-size: 12px">
+        {{ $t('gl.ledger.hintSumTooMany', { v1: voucherSum.count }) }}
+      </div>
       <el-pagination
         style="margin-top: 10px; justify-content: flex-end"
         layout="total, prev, pager, next, sizes"
@@ -427,6 +438,11 @@ const trialPeriod = computed(() => String(trial.value?.periodYear || year.value)
 
 function fmt(v) { return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
 
+// 期末借贷同时为 0（本期发生额恰好相抵）→ 方向显示「平」，不显示借贷任一方向
+function isFlatRow(row) {
+  return Number(row?.endDebit || 0) === 0 && Number(row?.endCredit || 0) === 0
+}
+
 // 科目余额表合计行——期初/本期/期末<b>各自成对</b>合计（没有合计行的话，
 // 且接口只列"本期有发生"的科目，只有期初余额的科目连金额一起被吞 ⇒ 手工相加必然不平）。
 // 三对里任何一对不等就是规则问题，直接在"科目名称"列点出来，不留给人肉核对。
@@ -455,9 +471,14 @@ function voucherStatusLabel(s) { return VOUCHER_STATUS_LABEL.value[s] || s || '�
 
 const voucherRows = ref([])
 const voucherTotal = ref(0)
+// 借贷合计（DEF-06）：口径＝当前筛选的**全部**行，不是当前页 20 行。
+// 后端 /voucher/summary 用与列表同一份 buildFilter + @DataScope 计算，避免前端逐页相加。
+const voucherSum = ref({ count: 0, debitTotal: null, creditTotal: null, truncated: false })
 const voucherPageNum = ref(1)
 const voucherPageSize = ref(20)
 const voucherStatus = ref(null)
+/** 凭证台账关键字（凭证号/摘要，后端 like；空＝不限） */
+const voucherKeyword = ref('')
 const voucherSelRows = ref([])
 const voucherTableRef = ref(null)
 const batchPosting = ref(false)
@@ -496,6 +517,7 @@ async function loadVouchers() {
   try {
     const p = { pageNum: voucherPageNum.value, pageSize: voucherPageSize.value }
     if (voucherStatus.value) p.status = voucherStatus.value
+    if (voucherKeyword.value && voucherKeyword.value.trim()) p.keyword = voucherKeyword.value.trim()
     // 根因一（前端环节）：表头的公司/年度/月度控件只喂给「总账分录／科目余额表／试算平衡」三个页签，
     // 凭证页签的查询函数只发 pageNum/pageSize/status —— 屏幕上摆着的三个条件从未进入请求，
     // 所以点「查询」列表纹丝不动。现按与「总账分录」相同的规则带上（未选＝不限，不臆造默认值）。
@@ -504,10 +526,39 @@ async function loadVouchers() {
     if (month.value) p.periodMonth = month.value
     // 排序状态随请求下发（凭证号/摘要列白名单；未排序不带参数＝后端默认 id 倒序）
     if (voucherOrderBy.value) { p.orderBy = voucherOrderBy.value; p.order = voucherOrder.value || 'asc' }
+    // 合计与列表并行取（同一套筛选参数）；合计失败不阻断列表——它是辅助信息，
+    // 失败时退回「—」而不是让整页报错。
+    const summaryReq = sharingApi.voucherSummary({
+      status: p.status, companyId: p.companyId, periodYear: p.periodYear, periodMonth: p.periodMonth,
+      // 关键字必须一并下传，否则「共 N 条 / 借 X / 贷 Y」是全量口径、与列表对不上
+      keyword: p.keyword,
+    }).catch(() => null)
     const d = await sharingApi.voucherPage(p)
     voucherRows.value = d.list || []
     voucherTotal.value = Number(d.total || 0)
+    const s = await summaryReq
+    voucherSum.value = s
+      ? { count: Number(s.count || 0), debitTotal: s.debitTotal, creditTotal: s.creditTotal, truncated: !!s.truncated }
+      : { count: 0, debitTotal: null, creditTotal: null, truncated: false }
   } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
+}
+
+/**
+ * 凭证台账页脚合计行。
+ *
+ * <p>为什么不用 el-table 的默认汇总：默认只累加<b>当前页</b>的可见行，46 张凭证跨 3 页时
+ * 用户仍要手工加三次（V5 7.6b 的原痛点）。这里改成读后端按"全部筛选结果"算出的合计，
+ * 页码怎么翻合计都不变；空筛选/未加载时显示 — 而不是 0.00（0.00 会被误读成"合计为零"）。</p>
+ */
+function voucherSummaryMethod({ columns }) {
+  const money = (v) => (v === null || v === undefined ? '—' : fmt(v))
+  return columns.map((col, i) => {
+    if (i === 0) return t('gl.ledger.sumTotal')
+    const label = col && col.label ? String(col.label) : ''
+    if (label === t('gl.ledger.debit')) return money(voucherSum.value.debitTotal)
+    if (label === t('gl.ledger.credit')) return money(voucherSum.value.creditTotal)
+    return ''
+  })
 }
 
 // 「查询/筛选」＝条件变了，先回第 1 页再查询。
@@ -633,11 +684,11 @@ async function load() {
       rows.value = d.list || []
       total.value = Number(d.total || 0)
     } else if (tab.value === 'balance') {
-      balance.value = await glApi.balance(companyId.value || store.user?.companyId || null, year.value, month.value) || []
+      balance.value = await glApi.balance(companyId.value || 1, year.value, month.value) || []
     } else if (tab.value === 'voucher') {
       await loadVouchers()
     } else {
-      trial.value = await glApi.trial(companyId.value || store.user?.companyId || null, year.value, month.value, includeUnposted.value)
+      trial.value = await glApi.trial(companyId.value || 1, year.value, month.value, includeUnposted.value)
     }
   } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
 }

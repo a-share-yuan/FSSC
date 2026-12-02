@@ -214,6 +214,31 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+        <!-- 关联采购订单（P1-06）：关系存在 po_order.contract_id 这一侧（N:1），
+             合同表不存 po_id —— 一份框架合同对多张 PO，合同侧存单个 id 只能记"其中一张"。
+             故这里是按合同反查，只读；新建/改 PO 仍到采购订单页操作。 -->
+        <el-tab-pane label="关联采购订单" name="po">
+          <el-alert type="info" :closable="false" show-icon style="margin-bottom:8px"
+                    title="关系由采购订单侧的「合同」字段回指；合同表不存 PO 编号，故此处只读" />
+          <el-table :data="relatedPos" size="small" border v-loading="posLoading" empty-text="该合同下暂无采购订单">
+            <el-table-column prop="poNo" label="采购订单号" width="150" show-overflow-tooltip />
+            <el-table-column prop="supplierName" label="供应商" min-width="160" show-overflow-tooltip />
+            <el-table-column label="订单金额" width="110" align="right">
+              <template #default="{ row }">{{ fmtMoney(row.amount) }}</template>
+            </el-table-column>
+            <el-table-column label="已收货金额" width="110" align="right">
+              <template #default="{ row }">{{ fmtMoney(row.receivedAmount) }}</template>
+            </el-table-column>
+            <el-table-column prop="orderDate" label="下单日期" width="110" :formatter="(row, col, val) => formatDate(val)" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">{{ statusLabel(row.status) }}</template>
+            </el-table-column>
+          </el-table>
+          <div v-if="relatedPos.length" style="margin-top:8px;color:#606266;font-size:12px">
+            订单合计 <b>{{ fmtMoney(relatedPoTotal) }}</b>，合同金额 <b>{{ fmtMoney(detail.amount) }}</b>
+            <span v-if="poOverContract" style="color:#e6a23c;margin-left:8px">（订单合计已超合同金额，请核对是否漏签补充协议）</span>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </el-drawer>
 
@@ -252,7 +277,7 @@ import { onMounted, reactive, ref, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheckFilled } from '@element-plus/icons-vue'
-import { contractApi, reportApi, customerApi, mdApi, orgApi, store } from '../../api'
+import { contractApi, reportApi, customerApi, mdApi, orgApi, store, purchaseApi } from '../../api'
 import BillTraceDrawer from '../../components/BillTraceDrawer.vue'
 import { BillStatus, STATUS_LABEL, STATUS_TYPE, statusLabel, statusType } from '@/constants/billStatus.js'
 import { useAutoFill } from '@/composables/useAutoFill'
@@ -317,6 +342,15 @@ const detail = reactive({})
 const conditions = ref([])
 const records = ref([])
 const budgetRow = reactive({ contractAmount: 0, paidAmount: 0 })
+// 关联采购订单（P1-06）：关系存在 po_order.contract_id 一侧，按合同反查，只读
+const relatedPos = ref([])
+const posLoading = ref(false)
+const relatedPoTotal = computed(() => relatedPos.value.reduce((s, r) => s + Number(r.amount || 0), 0))
+/** 订单合计超合同金额：只提示不拦截（可能是多张 PO 分期、也可能真漏签补充协议，由业务判断） */
+const poOverContract = computed(() => {
+  const amt = Number(detail.amount || 0)
+  return amt > 0 && relatedPoTotal.value > amt + 0.005
+})
 const condDialog = ref(false)
 const condForm = reactive({ payNode: '', payAmount: 0, planDate: '', remark: '' })
 const recDialog = ref(false)
@@ -617,12 +651,35 @@ async function openDetail(row) {
   const [c, r] = await Promise.all([contractApi.conditions(row.id), contractApi.records(row.id)])
   conditions.value = c || []
   records.value = r || []
+  // 关联采购订单：与合同详情同一抽屉，打开即加载（无权限/无 PO 时留空表，不打断详情）
+  loadRelatedPos(row.id)
   try {
     const list = (await reportApi.contractSummary()) || []
     const hit = list.find((x) => String(x.contractNo) === String(row.contractNo))
     budgetRow.contractAmount = hit ? hit.contractAmount : (row.amount || 0)
     budgetRow.paidAmount = hit ? hit.paidAmount : 0
   } catch (e) { /* ignore */ }
+}
+
+/**
+ * 按合同反查采购订单（P1-06）。
+ *
+ * <p>不加任何 DDL：{@code po_order.contract_id} 建 PO 时就写了，合同侧只需按它查。
+ * 一份框架合同对多张 PO，如果反过来在合同表存 po_id，只能记"其中一张"，会制造错误的 1:1 幻觉。</p>
+ *
+ * <p>失败不阻断合同详情：无 {@code po:order:list} 权限时后端 4030，此时表格留空并给出提示文案，
+ * 不影响付款条件/支付记录这些本页主功能。</p>
+ */
+async function loadRelatedPos(contractId) {
+  relatedPos.value = []
+  if (!contractId) return
+  posLoading.value = true
+  try {
+    const res = await purchaseApi.orderPage({ pageNum: 1, pageSize: 200, contractId })
+    relatedPos.value = res?.list || []
+  } catch (e) {
+    console.warn('关联采购订单加载失败（可能无 po:order:list 权限）', e)
+  } finally { posLoading.value = false }
 }
 async function saveCondition() {
   if (!(await validateForm(condFormRef.value))) return

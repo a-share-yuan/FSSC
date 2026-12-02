@@ -5,7 +5,7 @@
 // Copyright 2026 The FSSC Project Authors (see LICENSE, NOTICE)
 // 简体中文语言包（基准语言 / fallback）
 // 键命名：<层级>.<模块>.<键>，全小写下划线或驼峰，同层保持一致。
-// 本文件是「键的权威来源」：en-US.js 必须与本文件键集完全对齐（CI 校验）。
+// 本文件是「键的权威来源」：en-US.js 必须与本文件键集完全对齐（CI 门禁校验）。
 // 域8B 历史抽取时按「菜单 > 按钮/标签 > 提示/校验 > 长文案」四级追加。
 
 export default {
@@ -297,6 +297,7 @@ export default {
       fieldSubjectCode: '科目编码',
       fieldSubjectName: '科目名称',
       fieldSummary: '摘要',
+      phKeyword: '凭证号 / 摘要关键字',
       fieldVoucherId: '凭证ID',
       fieldVoucherNo: '凭证号',
       msgBatchPostFail: '批量过账失败，请稍后重试',
@@ -336,6 +337,7 @@ export default {
       msgPostOk: '凭证 {v1} 已过账',
       creditShort: '贷',
       debitShort: '借',
+      flat: '平',
       pageTitle: '总账（GL）',
       phReversalReason: '冲销原因（必填，操作将记录）',
       selfCreatedTip: '制单人不可自审',
@@ -361,6 +363,7 @@ export default {
       ctxUser: '用户#{v1}',
       msgReversedVoucher: '已生成红字冲销凭证 #{v1}',
       sumTotal: '合计',
+      hintSumTooMany: '当前筛选命中 {v1} 条凭证，超过合计计算上限（5 万条），合计金额不展示；请加期间/公司/状态筛选后重试',
     },
     refund: {
       actReject: '驳回',
@@ -578,7 +581,7 @@ export default {
       uncloseConfirmTitle: '反结账二次确认',
       errOffsetAmount: '抵消金额必须大于 0',
       errPeriodRequired: '请填写会计期间',
-      askGenChecklist: '确认为期间 {v1}（公司：{v2}）生成月结检查清单？本次生成 8 项待办结检查项，已存在的项不重复生成。',
+      askGenChecklist: '确认为期间 {v1}（公司：{v2}）生成月结检查清单？本次生成 9 项待办结检查项，已存在的项不重复生成。',
       askProvisionAt: '确认在 {v1} 计提',
       askReversePost: '确认冲销记账单 {v1}（金额 ¥{v2}）？冲销后单据置为 REVERSED 并生成红字反向凭证，请填写冲销原因（必填，操作将记录）。',
       askTaxProvision: '确认对期间 {v1} 执行税金计提？本次将一次生成 3 条计提记录（增值税 / 附加税 / 所得税）',
@@ -719,7 +722,8 @@ export default {
       dlgVoidTitle: '作废月结单',
       drawerDetailTitle: '月结单详情',
       lblCloseOrg: '月结组织',
-      msgAdjustNoteRequired: '调整说明必填',
+      lblReopenReason: '反月结原因',
+      msgAdjustNoteRequired: '调整说明必填：请说明本次差异调整的原因（将写入审计轨迹）',
       msgAdjustRecorded: '差异调整已记录',
       msgCloseStarted: '月结已发起',
       msgInterfaceCleared: '接口行已清理',
@@ -727,6 +731,7 @@ export default {
       msgPickCloseOrg: '请选择月结组织',
       msgPickPeriod: '请选择账期',
       msgPostGlDone: '过总账完成',
+      msgPostGlSkipped: '本期无应收金额（扛数为 0），已跳过凭证生成，可直接「数据核对」',
       msgPullDone: '扛数完成',
       msgReconcilePassed: '数据核对通过',
       msgReopenDone: '反月结完成：账期已解锁（会计期间状态请到「总账核算›月结」反结账）',
@@ -1193,6 +1198,7 @@ export default {
       errReopenReason: '反关账原因必填（审计记录）',
       errOverrideNote: '自动检查异常项通过必须填写处理说明',
       errVoidReason: '作废原因必填（审计记录）',
+      lblVoidReason: '作废原因',
       hintAutoCheck: '自动跑数（未审凭证/未匹配三单/未达账项），人工仅处理异常项',
       hintChecks: '全部检查项通过后出现「总账关账」入口；退回/挂起将把状态拉回「检查处理中」，关账入口随之关闭。',
       hintReopen: '反关账将：协同重新冻结、关账单回到检查处理中（会计期间状态不由本台改动，如需重开请到「总账核算›月结」反结账）。操作全程记录。',
@@ -3345,6 +3351,7 @@ export default {
     },
     monthEnd: {
       alertNextTask: '下一个可执行任务: {v1}（{v2}）',
+      hintNoChecklist: '期间 {v1} 暂无关账检查清单，也没有月结单。清单可在「总账 › 特殊业务 › 月结」点【生成检查清单】创建（9 项）。',
       btnMarkDone: '标记完成',
       chartModules: '各模块完成状态',
       chartTimeline: '月结任务时间线',
@@ -3508,7 +3515,7 @@ export default {
       labelLocked: '已锁',
       labelTimeout: '超时',
       labelUnassigned: '未指派',
-      pageTitle: '共享任务池（五视图）',
+      pageTitle: '共享任务池',
       tagPageOverdue: '本页已超时 {v1}',
       viewClaimable: '可认领',
       viewLockedByOthers: '被他人锁定',
@@ -3598,6 +3605,15 @@ export default {
     statement: {
       btnImport: '导入流水',
       btnTemplate: '模板',
+      btnAdd: '新增流水',
+      labAddAccount: '银行账户',
+      labTransDate: '交易日期',
+      labTransType: '收支方向',
+      labOppName: '对方户名',
+      labOppAccount: '对方账号',
+      labBalance: '余额',
+      msgAddOk: '流水已登记',
+      warnAddRequired: '请填写银行账户、交易日期、收支方向与金额',
       colBalance: '余额',
       colOppAccount: '对方账号',
       colOppName: '对方户名',

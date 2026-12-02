@@ -24,6 +24,12 @@ public class InvInvoice extends TenantAuditBase {
     private String invoiceKind;
     /** 发票性质 BLUE蓝票/RED红票 */
     private String invoiceNature;
+    /** 发票介质 PAPER纸质/DIGITAL数电（实物台账用，存量默认 DIGITAL） */
+    private String medium;
+    /** 认证/抵扣到期日（纸质票登记，到期前预警用，可空） */
+    private LocalDate expireDate;
+    /** 当前保管经手人（sys_user.id）：纸质票交接接收确认后写接收方（OPT-24，可空＝未登记） */
+    private Long custodianId;
     private String invoiceTitle;
     private String taxNo;
     private String sellerName;
@@ -31,6 +37,13 @@ public class InvInvoice extends TenantAuditBase {
     /** 购方抬头（企业名称）/ 购方税号（企业统一社会信用代码）：票账听从一致性核验 */
     private String buyerName;
     private String buyerTaxNo;
+    /**
+     * 购买方客户档案ID（crm_customer.id）——开票时从客户档案选定，审批通过后据此生成应收。
+     *
+     * <p>不再在审批环节按名称回查客户：名称是自由文本，回查不到就建户会造成一户多档、
+     * 应收按 customer_id 归集时分裂（D-G3-18）。历史票本列为空，落账时按税号/名称严格解析且不建户。</p>
+     */
+    private Long customerId;
     /** 占用锁定：NONE 未占用 / LOCKED_IN_USE 已占用(入账锁定，防二次占用/红冲) */
     private String lockStatus;
     /** 异常标记：NORMAL 正常 / RED_FLUSH 红冲 / SELLER_BLACK 销方黑名单 / INVALID 已作废 */

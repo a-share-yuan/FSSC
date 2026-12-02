@@ -41,7 +41,9 @@
       <el-table-column prop="adjustNote" :label="$t('flow.arClose.colAdjustNote')" min-width="130" show-overflow-tooltip />
       <el-table-column :label="$t('common.operation')" width="400" fixed="right">
         <template #default="{ row }">
-          <el-button v-for="a in actions(row)" :key="a.key" link type="primary" size="small" @click="act(row, a)">{{ a.label }}</el-button>
+          <el-button v-for="a in actions(row)" :key="a.key" link type="primary" size="small"
+                     :loading="acting === row.id + ':' + a.key" :disabled="!!acting && acting !== row.id + ':' + a.key"
+                     @click="act(row, a)">{{ a.label }}</el-button>
           <el-button v-if="row.status === 'CLOSED'" link type="danger" size="small" @click="openReopen(row)">{{ $t('flow.arClose.btnReopen') }}</el-button>
           <!-- 未关闭账期的月结单可作废（最终状态 VOID，记录不删行） -->
           <el-button v-if="!['CLOSED', 'VOID'].includes(row.status)" link type="warning" size="small" @click="openVoid(row)">{{ $t('field.void') }}</el-button>
@@ -76,11 +78,17 @@
       </template>
     </el-dialog>
 
+    <!-- 差异调整：调整说明是审计留痕字段，必须走表单必填校验（红框 + 拦截 + 提示），
+         不能只靠一句 warning —— 空说明提交后状态照样迁移，用户会以为写进去了（V5 7.2c） -->
     <el-dialog v-model="adjustVisible" :title="$t('flow.arClose.tabAdjust')" width="440px" destroy-on-close>
-      <el-input v-model="adjustNote" type="textarea" :rows="3" :placeholder="$t('flow.arClose.phAdjustNote')" />
+      <el-form ref="adjustFormRef" :model="adjustForm" :rules="adjustRules" label-position="top" size="small">
+        <el-form-item :label="$t('flow.arClose.colAdjustNote')" prop="note">
+          <el-input v-model="adjustForm.note" type="textarea" :rows="3" :placeholder="$t('flow.arClose.phAdjustNote')" />
+        </el-form-item>
+      </el-form>
       <template #footer>
         <el-button size="small" @click="adjustVisible = false">{{ $t('common.cancel') }}</el-button>
-        <el-button type="primary" size="small" @click="doAdjust">{{ $t('flow.arClose.btnConfirmAdjust') }}</el-button>
+        <el-button type="primary" size="small" :loading="adjustSubmitting" @click="doAdjust">{{ $t('flow.arClose.btnConfirmAdjust') }}</el-button>
       </template>
     </el-dialog>
 
@@ -89,10 +97,14 @@
       <el-alert type="warning" :closable="false" style="margin-bottom: 10px"
         :title="$t('flow.arClose.dlgReopenDoc', { v1: reopenRow?.closeNo, v2: reopenRow?.period })"
         :description="$t('flow.arClose.dlgReopenDesc')" />
-      <el-input v-model="reopenReason" type="textarea" :rows="3" :placeholder="$t('flow.arClose.phReopenReason')" />
+      <el-form ref="reopenFormRef" :model="reopenForm" :rules="reasonRules" label-position="top" size="small">
+        <el-form-item :label="$t('flow.arClose.lblReopenReason')" prop="reason">
+          <el-input v-model="reopenForm.reason" type="textarea" :rows="3" :placeholder="$t('flow.arClose.phReopenReason')" />
+        </el-form-item>
+      </el-form>
       <template #footer>
         <el-button size="small" @click="reopenVisible = false">{{ $t('common.cancel') }}</el-button>
-        <el-button type="danger" size="small" @click="doReopen">{{ $t('flow.arClose.btnConfirmReopen') }}</el-button>
+        <el-button type="danger" size="small" :loading="reopenSubmitting" @click="doReopen">{{ $t('flow.arClose.btnConfirmReopen') }}</el-button>
       </template>
     </el-dialog>
 
@@ -101,10 +113,14 @@
       <el-alert type="error" :closable="false" style="margin-bottom: 10px"
         :title="$t('flow.arClose.dlgReopenDoc', { v1: voidRow?.closeNo, v2: voidRow?.period })"
         :description="$t('flow.arClose.dlgVoidDesc')" />
-      <el-input v-model="voidReason" type="textarea" :rows="3" :placeholder="$t('flow.close.phVoidReason')" />
+      <el-form ref="voidFormRef" :model="voidForm" :rules="reasonRules" label-position="top" size="small">
+        <el-form-item :label="$t('flow.close.lblVoidReason')" prop="reason">
+          <el-input v-model="voidForm.reason" type="textarea" :rows="3" :placeholder="$t('flow.close.phVoidReason')" />
+        </el-form-item>
+      </el-form>
       <template #footer>
         <el-button size="small" @click="voidVisible = false">{{ $t('common.cancel') }}</el-button>
-        <el-button type="warning" size="small" @click="doVoid">{{ $t('flow.close.btnConfirmVoid') }}</el-button>
+        <el-button type="warning" size="small" :loading="voidSubmitting" @click="doVoid">{{ $t('flow.close.btnConfirmVoid') }}</el-button>
       </template>
     </el-dialog>
 
@@ -160,11 +176,22 @@ const createRules = computed(() => ({
   companyId: commonRules.select(t('flow.arClose.msgPickCloseOrg')),
   period: commonRules.date(t('flow.arClose.msgPickPeriod')),
 }))
-const adjustNote = ref('')
-const reopenReason = ref('')
+const adjustForm = reactive({ note: '' })
+const adjustFormRef = ref(null)
+const adjustSubmitting = ref(false)
+const adjustRules = computed(() => ({ note: commonRules.required(t('flow.arClose.msgAdjustNoteRequired')) }))
+const reopenForm = reactive({ reason: '' })
+const reopenFormRef = ref(null)
+const reopenSubmitting = ref(false)
 const voidVisible = ref(false)
 const voidRow = ref(null)
-const voidReason = ref('')
+const voidForm = reactive({ reason: '' })
+const voidFormRef = ref(null)
+const voidSubmitting = ref(false)
+const reasonRules = computed(() => ({ reason: commonRules.required(t('flow.arClose.msgReopenReasonRequired')) }))
+// 行内动作的 in-flight 标记（`行id:动作key`）：点下后按钮转 loading 且互斥，
+// 否则慢接口/被拦停时页面一动不动，用户只会反复点（V5 7.2d「完全静默」的观感来源之一）。
+const acting = ref('')
 const users = ref([])
 
 // 库内存工号→展示花名；历史遗留的昵称按原值回显（找不到不改写）
@@ -218,37 +245,51 @@ async function api(fn, msg) {
   // 后端按业务规则拦停时（例如「参数校验失败：扛数金额为0，无可过总账数据」）拦截器 reject 出的
   // Error 一路冒到 Vue 全局错误边界 ⇒ 整页换成「页面出错了」，红 toast 只闪一下、月结单也看不见了。
   // 与本文件 load()（:213 catch (e) { ElMessage.error(e.message) }）同一写法补齐。
+  // msg 允许传函数：同一动作的成功文案可能依赖返回体（如过总账零金额＝跳过凭证，不是「已过账」）。
   try {
-    await fn()
+    const r = await fn()
+    ElMessage.success(typeof msg === 'function' ? msg(r) : msg)
+    await load()
+    return r
   } catch (e) {
-    ElMessage.error(e.message)
-    return
+    ElMessage.error(e?.message || t('common.failed'))
   }
-  ElMessage.success(msg)
-  await load()
 }
 
 function act(row, a) {
   current.value = row
   const id = row.id
+  const mark = `${id}:${a.key}`
+  const run = (fn, msg) => {
+    acting.value = mark
+    return api(fn, msg).finally(() => { acting.value = '' })
+  }
   const m = {
-    clearInterface: () => api(() => arGapApi.monthCloseClearInterface(id), t('flow.arClose.msgInterfaceCleared')),
-    pullData: () => api(() => arGapApi.monthClosePullData(id), t('flow.arClose.msgPullDone')),
-    postGl: () => api(() => arGapApi.monthClosePostGl(id), t('flow.arClose.msgPostGlDone')),
-    reconcile: () => api(() => arGapApi.monthCloseReconcile(id), t('flow.arClose.msgReconcilePassed')),
-    closePeriod: () => api(() => arGapApi.monthCloseClose(id), t('flow.arClose.msgPeriodClosed')),
+    clearInterface: () => run(() => arGapApi.monthCloseClearInterface(id), t('flow.arClose.msgInterfaceCleared')),
+    pullData: () => run(() => arGapApi.monthClosePullData(id), t('flow.arClose.msgPullDone')),
+    // 零金额时后端按「本期无应收、跳过凭证」推进状态（不再拦停），成功文案必须与之一致，
+    // 否则用户看到「过总账完成」却在凭证台账找不到凭证。
+    postGl: () => run(() => arGapApi.monthClosePostGl(id),
+      (r) => (r && Number(r.glAmount || 0) === 0
+        ? t('flow.arClose.msgPostGlSkipped')
+        : t('flow.arClose.msgPostGlDone'))),
+    reconcile: () => run(() => arGapApi.monthCloseReconcile(id), t('flow.arClose.msgReconcilePassed')),
+    closePeriod: () => run(() => arGapApi.monthCloseClose(id), t('flow.arClose.msgPeriodClosed')),
   }
   if (m[a.key]) return m[a.key]()
   if (a.key === 'adjust') {
-    adjustNote.value = row.adjustNote || ''
+    adjustForm.note = row.adjustNote || ''
     adjustVisible.value = true
   }
 }
 
 async function doAdjust() {
-  if (!adjustNote.value) return ElMessage.warning(t('flow.arClose.msgAdjustNoteRequired'))
-  await api(() => arGapApi.monthCloseAdjust(current.value.id, adjustNote.value), t('flow.arClose.msgAdjustRecorded'))
-  adjustVisible.value = false
+  if (!(await validateForms([adjustFormRef]))) return
+  adjustSubmitting.value = true
+  try {
+    await api(() => arGapApi.monthCloseAdjust(current.value.id, adjustForm.note.trim()), t('flow.arClose.msgAdjustRecorded'))
+    adjustVisible.value = false
+  } finally { adjustSubmitting.value = false }
 }
 
 function openCreate() {
@@ -276,27 +317,33 @@ async function loadCompanies() {
 // 反月结
 function openReopen(row) {
   reopenRow.value = row
-  reopenReason.value = ''
+  reopenForm.reason = ''
   reopenVisible.value = true
 }
 
 async function doReopen() {
-  if (!reopenReason.value.trim()) return ElMessage.warning(t('flow.arClose.msgReopenReasonRequired'))
-  await api(() => arGapApi.monthCloseReopen(reopenRow.value.id, reopenReason.value.trim()), t('flow.arClose.msgReopenDone'))
-  reopenVisible.value = false
+  if (!(await validateForms([reopenFormRef]))) return
+  reopenSubmitting.value = true
+  try {
+    await api(() => arGapApi.monthCloseReopen(reopenRow.value.id, reopenForm.reason.trim()), t('flow.arClose.msgReopenDone'))
+    reopenVisible.value = false
+  } finally { reopenSubmitting.value = false }
 }
 
 // 作废（最终状态）
 function openVoid(row) {
   voidRow.value = row
-  voidReason.value = ''
+  voidForm.reason = ''
   voidVisible.value = true
 }
 
 async function doVoid() {
-  if (!voidReason.value.trim()) return ElMessage.warning(t('flow.close.errVoidReason'))
-  await api(() => arGapApi.monthCloseVoid(voidRow.value.id, voidReason.value.trim()), t('flow.arClose.msgVoided'))
-  voidVisible.value = false
+  if (!(await validateForms([voidFormRef]))) return
+  voidSubmitting.value = true
+  try {
+    await api(() => arGapApi.monthCloseVoid(voidRow.value.id, voidForm.reason.trim()), t('flow.arClose.msgVoided'))
+    voidVisible.value = false
+  } finally { voidSubmitting.value = false }
 }
 
 // 详情

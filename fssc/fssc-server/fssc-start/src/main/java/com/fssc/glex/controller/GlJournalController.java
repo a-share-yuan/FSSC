@@ -8,6 +8,7 @@ import com.fssc.common.core.ErrorCode;
 import com.fssc.framework.log.OperLog;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import com.fssc.glex.entity.GlJournalEntry;
+import com.fssc.glex.service.GlAccrualWriteOffService;
 import com.fssc.glex.service.GlJournalService;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +28,7 @@ import java.math.BigDecimal;
 public class GlJournalController {
 
     private final GlJournalService service;
+    private final GlAccrualWriteOffService writeOffService;
 
     @RequiresPerm("gl:journal:list")
     @GetMapping("/page")
@@ -66,5 +68,25 @@ public class GlJournalController {
     public Result<Map<String, Object>> reverse(@PathVariable Long id,
                                                          @RequestParam(required = false) String reason) {
         return Result.success(service.reverse(id, reason));
+    }
+
+    /**
+     * 预提/待摊下推报销：按未核销余额生成报销草稿并登记核销台账。
+     * 提交报销时按实际报销额释放对应预提占用（见 ExpenseBillService#submit）。
+     */
+    @RequiresPerm("gl:journal:generate")
+    @OperLog(module = "GL_JOURNAL", operType = "INSERT", desc = "预提/待摊下推报销")
+    @PostMapping("/{id}/push-claim")
+    public Result<Map<String, Object>> pushClaim(@PathVariable Long id,
+                                                 @RequestParam(required = false) Long itemId,
+                                                 @RequestParam(required = false) String title) {
+        return Result.success(writeOffService.pushClaim(id, itemId, title));
+    }
+
+    /** 预提单＋下推核销台账（详情抽屉：看清已下推金额与报销单状态） */
+    @RequiresPerm("gl:journal:list")
+    @GetMapping("/{id}/writeoffs")
+    public Result<Map<String, Object>> writeoffs(@PathVariable Long id) {
+        return Result.success(writeOffService.detail(id));
     }
 }

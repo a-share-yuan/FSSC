@@ -32,8 +32,9 @@ public class CustomerController {
 
     // 只读查询放开给所有登录租户用户：对公付款等单据发起页往来单位下拉必用（写操作仍需权限）
     @GetMapping("/page")
-    public Result<PageResult<CrmCustomer>> page(PageQuery query, String keyword) {
-        return Result.success(service.page(query.getPageNum(), query.getPageSize(), keyword));
+    public Result<PageResult<CrmCustomer>> page(PageQuery query, String keyword,
+                                                @RequestParam(required = false) String status) {
+        return Result.success(service.page(query.getPageNum(), query.getPageSize(), keyword, status));
     }
 
     /**
@@ -54,6 +55,19 @@ public class CustomerController {
             @RequestParam(value = "onlySupplier", defaultValue = "false") boolean onlySupplier,
             @RequestParam(value = "limit", defaultValue = "300") int limit) {
         return Result.success(counterpartyCandidateService.listCandidates(keyword, onlySupplier, limit));
+    }
+
+    /**
+     * 供应商 → 往来单位档案 一次性同步（幂等）。
+     *
+     * <p>「客户档案是唯一入口」之后，候选查询不再按需建户；批量导入供应商或上线存量时跑一次本接口，
+     * 把尚未建档的供应商补齐。日常新增供应商在核准时自动同步，无需手工调用。</p>
+     */
+    @RequiresPerm("customer:create")
+    @OperLog(module = "CUSTOMER", operType = "INSERT", desc = "同步供应商为往来单位")
+    @PostMapping("/sync-suppliers")
+    public Result<Integer> syncSuppliers() {
+        return Result.success(counterpartyCandidateService.syncMissingArchives());
     }
 
     @RequiresPerm("customer:create")

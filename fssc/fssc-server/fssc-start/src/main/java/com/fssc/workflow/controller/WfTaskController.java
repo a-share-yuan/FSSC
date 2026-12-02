@@ -69,6 +69,8 @@ public class WfTaskController {
     private final WfReadGuard wfReadGuard;
     /** 待办「加签」标识的读侧数据源（wf_add_sign 只读，不参与任何指派/回跳判定） */
     private final WfAddSignService wfAddSignService;
+    /** 工作流代码级 SPI 注册表（集团定制扩展点；无实现时零开销，见 WfSpiRegistry） */
+    private final com.fssc.framework.spi.WfSpiRegistry wfSpiRegistry;
 
     /**
      * 我的待办（兼容版，返回数组）。工作台徽标 / 个人中心 / AI 助手等取前 N 条或仅计数的场景使用。
@@ -86,7 +88,8 @@ public class WfTaskController {
         List<Task> tasks = wfEngineFacade.todo(UserContext.getRequired().getUserId());
         List<Task> slice = tasks.size() > limit ? new ArrayList<>(tasks.subList(0, limit)) : tasks;
         // todo() 只为全量取单据键（不加载变量），本端点的行字段仍需变量 ⇒ 按条数上限补载
-        return Result.success(buildTodoItems(wfEngineFacade.withProcessVariables(slice), false));
+        return Result.success(buildTodoItems(wfEngineFacade.withProcessVariables(slice), false,
+                com.fssc.framework.spi.WfTodoExtender.STAGE_TODO));
     }
 
     /**
@@ -110,14 +113,15 @@ public class WfTaskController {
 
         // 只给当页（≤200 行）补回运行态变量，避免万级在办时全量连表拉变量
         return Result.success(PageResult.of(
-                buildTodoItems(wfEngineFacade.withProcessVariables(pageTasks), true), total, pageNum, pageSize));
+                buildTodoItems(wfEngineFacade.withProcessVariables(pageTasks), true,
+                        com.fssc.framework.spi.WfTodoExtender.STAGE_TODO_PAGE), total, pageNum, pageSize));
     }
 
     /** 待办每页条数硬上限，防止超大页把整表拉回 */
     private static final int MAX_PAGE_SIZE = 200;
 
     /** 构建待办行：先铺基础字段，再【批量】回填单据信息；withCandidates=true 时额外解析节点候选办理人 */
-    private List<Map<String, Object>> buildTodoItems(List<Task> tasks, boolean withCandidates) {
+    private List<Map<String, Object>> buildTodoItems(List<Task> tasks, boolean withCandidates, String stage) {
         List<Map<String, Object>> list = new ArrayList<>(tasks.size());
         // bizType -> (bizId -> 行)，用于分组批量查询
         Map<String, Map<Long, Map<String, Object>>> needFill = new HashMap<>();
@@ -185,7 +189,8 @@ public class WfTaskController {
                 m.put("title", "未关联业务单据（" + m.get("taskName") + "）");
             }
         }
-        return list;
+        // 【代码级 SPI】集团定制待办逻辑（改字段/加标签/重排/过滤）在此后处理；无实现时原样返回
+        return wfSpiRegistry.enrichTodo(stage, UserContext.getRequired().getUserId(), list);
     }
 
     /**
@@ -767,9 +772,22 @@ public class WfTaskController {
         // 数组/逗号串两形态在 req.ccUserIdsNormalized() 归一，门面仍收逗号分隔串
         // 自由驳回：rejectToNodeKey 为驳回目标节点（可空）；空 ⇒ 走「终止本流程」路径
         // 审批项：approvalItemCode 为节点上配置的自定义审批结果（可空）；空 ⇒ 不走审批项分支
+        // 【代码级 SPI】审批前置钩子：集团风控可在此抛异常阻断审批（事务未开始，无副作用）
+        Long operator = UserContext.getRequired().getUserId();
+        Map<String, Object> spiCtx = new HashMap<>();
+        spiCtx.put("comment", req.getComment());
+        spiCtx.put("nextAssigneeUserId", req.getNextAssigneeUserId());
+        spiCtx.put("ccUserIds", req.ccUserIdsNormalized());
+        spiCtx.put("rejectToNodeKey", req.getRejectToNodeKey());
+        spiCtx.put("approvalItemCode", req.getApprovalItemCode());
+        wfSpiRegistry.beforeApprove(req.getTaskId(), req.isApproved(), operator, spiCtx);
+
         wfEngineFacade.complete(req.getTaskId(), req.isApproved(), req.getComment(),
-                UserContext.getRequired().getUserId(), req.getNextAssigneeUserId(), req.ccUserIdsNormalized(),
+                operator, req.getNextAssigneeUserId(), req.ccUserIdsNormalized(),
                 req.getRejectToNodeKey(), req.getApprovalItemCode());
+
+        // 【代码级 SPI】审批后置钩子：异常只记日志，审批已落地不可回退
+        wfSpiRegistry.afterApprove(req.getTaskId(), req.isApproved(), operator, spiCtx);
         return Result.success();
     }
 

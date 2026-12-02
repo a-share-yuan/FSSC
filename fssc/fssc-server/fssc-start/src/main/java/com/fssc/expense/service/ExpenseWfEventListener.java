@@ -35,6 +35,7 @@ import com.fssc.framework.security.LoginUser;
 import com.fssc.framework.security.UserContext;
 import com.fssc.framework.tenant.TenantContext;
 import com.fssc.masterdata.entity.MdCip;
+import com.fssc.masterdata.entity.MdLoanInitial;
 import com.fssc.masterdata.mapper.MdCipMapper;
 import com.fssc.sharing.service.SharingService;
 import com.fssc.sharing.service.VoucherService;
@@ -118,6 +119,8 @@ public class ExpenseWfEventListener implements WfBizAction {
      * 报表与联查不得把两侧相加。
      */
     private final ExpBillReceiptMapper expBillReceiptMapper;
+    /** OPT-02：期初借款剩余/FIFO 队首口径与台账、额度校验共用同一实现，避免三处各算各的。 */
+    private final LoanBalanceService loanBalanceService;
 
     @Override
     public Set<String> bizTypes() {
@@ -523,12 +526,18 @@ public class ExpenseWfEventListener implements WfBizAction {
     }
 
     /**
-     * 失败原因归一。<b>「会计期间已结账」单独成一类</b>——它是可操作的规则（反结账或改落期），
-     * 不能把 {@code 参数校验失败：会计期间 2026-09 已结账，禁止操作} 原样抛给用户自己猜。
+     * 失败原因归一。<b>「会计期间已关账/冻结」单独成一类</b>——它是可操作的规则（反关账或改落期），
+     * 不能把 {@code 参数校验失败：会计期间 2026-09 已关账/冻结，禁止新建或保存单据} 原样抛给用户自己猜。
+     *
+     * <p>关键字必须与 {@code PeriodService.assertOpen} 的实际文案同源：它抛的是
+     * 「已关账/冻结」，而本方法原先只匹配「已结账」⇒ 该分支从未命中，用户始终拿不到处置指引。
+     * 三个词一并收：结账/关账/冻结 在库里都表现为期间不可记账。</p>
      */
     private String voucherFailReason(ExpBill bill, Exception ex) {
         String msg = ex == null ? null : ex.getMessage();
-        if (msg != null && msg.contains("已结账")) {
+        boolean periodLocked = msg != null
+                && (msg.contains("已结账") || msg.contains("已关账") || msg.contains("冻结"));
+        if (periodLocked) {
             return "会计期间 " + periodLabel(bill) + " 已结账，凭证未生成。处理方式："
                     + "①「主数据→期间管理」对该期间反结账（恢复开账）后，再经补生成入口重制；"
                     + "②或按公司当期开账期间重新落期（VoucherService 按期次前滚的规则）后重制。"
@@ -853,6 +862,11 @@ public class ExpenseWfEventListener implements WfBizAction {
             }
         }
         // ②-b 登记缺失（历史单/未选借款单只填金额）时，按申请人在贷的 LOAN 单 id 升序 FIFO 补齐（原规则）
+        if (remain.signum() > 0) {
+            // OPT-02：期初借款是"最早一笔"（importDate 先于任何单据），FIFO 队首先冲期初。
+            // 哨兵流水不进 bookedByLoan 之外的任何环节：settleLoanAfterRepay 对负 id 查无单据自然短路。
+            remain = remain.subtract(offsetInitialFifo(repayBill, "REPAY", remain));
+        }
         if (remain.signum() > 0) {
             var loans = expBillMapper.selectList(new LambdaQueryWrapper<ExpBill>()
                     .eq(ExpBill::getApplyUserId, repayBill.getApplyUserId())
@@ -1457,8 +1471,9 @@ public class ExpenseWfEventListener implements WfBizAction {
                 for (ExpBillRelation rel : rels) {
                     borrowTotal = borrowTotal.add(nvl(rel.getUseAmount()));
                 }
-                // 用报销金额 FIFO 冲抵各借款单余额并落冲抵流水
-                offsetLoansByClaim(claim, rels);
+                // 用报销金额 FIFO 冲抵各借款单余额并落冲抵流水；
+                // 返回值＝期初冲抵合计（不占关系行 use_amount），并入差额算式防止已冲期初再付现金
+                borrowTotal = borrowTotal.add(offsetLoansByClaim(claim, rels));
             } else {
                 // E2E-001 修复：前端正常冲借款仅调 addLoanOffset（落 exp_loan_offset），
                 // 不建 LOAN_CLAIM 关系；此处回退读取冲抵流水作为关联借款金额，
@@ -1524,13 +1539,18 @@ public class ExpenseWfEventListener implements WfBizAction {
      * <b>本方法与 {@code repayLoan} 是冲抵台账仅有的两个流水写点</b>：
      * 关系＝在途应冲额，流水＝已生效额，余额＝Σ流水。差额规则与 skip 分支同样用于
      * 兼容已带 CLAIM 流水的在途草稿。
+     *
+     * @return 本单已生效的期初冲抵合计（已登记 + 本次新增）。必须并入 handleLoanClaimDiff 的
+     *         borrowTotal：期初冲抵不占关系行 use_amount，漏加会把已冲期初的报销再付一遍现金；
+     *         且收尾重放时该值须与首次一致（已登记部分回读），否则重放会二次付款。
      */
-    private void offsetLoansByClaim(ExpBill claim, List<ExpBillRelation> rels) {
+    private BigDecimal offsetLoansByClaim(ExpBill claim, List<ExpBillRelation> rels) {
         BigDecimal claimAmt = nvl(claim.getApprovedAmount()) != null && nvl(claim.getApprovedAmount()).compareTo(BigDecimal.ZERO) > 0
                 ? claim.getApprovedAmount() : nvl(claim.getTotalAmount());
         // ① 本报销单已登记的冲抵台账（收尾重放写入；提单期不写，读到的只可能是历史流水）
         Map<Long, BigDecimal> bookedByLoan = new LinkedHashMap<>();
         BigDecimal booked = BigDecimal.ZERO;
+        BigDecimal initBooked = BigDecimal.ZERO;
         for (ExpLoanOffset o : expLoanOffsetMapper.selectList(new LambdaQueryWrapper<ExpLoanOffset>()
                 .eq(ExpLoanOffset::getBillId, claim.getId())
                 .eq(ExpLoanOffset::getOffsetType, "CLAIM"))) {
@@ -1539,6 +1559,9 @@ public class ExpenseWfEventListener implements WfBizAction {
             }
             bookedByLoan.merge(o.getLoanBillId(), nvl(o.getOffsetAmount()), BigDecimal::add);
             booked = booked.add(nvl(o.getOffsetAmount()));
+            if (LoanBalanceService.isInitialFlow(o)) {
+                initBooked = initBooked.add(nvl(o.getOffsetAmount()));
+            }
         }
         // ② 报销额对借款冲抵的总额校验，先扣掉已登记部分（同 repayLoan 的差额规则）
         BigDecimal remain = claimAmt.subtract(booked);
@@ -1597,6 +1620,53 @@ public class ExpenseWfEventListener implements WfBizAction {
             log.info("报销单 {} 对借款单 {} 冲抵 {}（{} → {}）", claim.getBillNo(), loan.getBillNo(), plan,
                     loanBal, newBal);
         }
+        // OPT-02：关系行冲完仍有报销余量时，按 FIFO 队首冲期初借款（与 repayLoan ②-b 同一环节）。
+        // 显式勾选的借款单优先（用户意志），期初只吸收余量，不挤占关系行应冲额。
+        BigDecimal initNew = remain.signum() > 0 ? offsetInitialFifo(claim, "CLAIM", remain) : BigDecimal.ZERO;
+        return initBooked.add(initNew);
+    }
+
+    /**
+     * OPT-02 期初借款 FIFO 核销：按 importDate 升序（队首＝最早）逐行冲减 md_loan_initial 剩余额。
+     *
+     * <p>期初行不产生单据，流水仍落 {@code exp_loan_offset}（同一台账、同一作废回补环节
+     * {@link #invalidateLoanOffsetFlows}），{@code loan_bill_id} 取负哨兵（−期初行 id，真实单据 id 恒正）：
+     * {@code recalcLoanBalance}/{@code settleLoanAfterRepay} 对负 id 查无单据自然短路，
+     * 故此处<b>不调</b>余额重算与结清判定；期初也从未占用预算，无需 alignLoanOccupy。
+     * 剩余额＝balance − Σ 存活哨兵流水，驳回/撤回作废流水后期初自动回补，不另立第二套核销机制。
+     *
+     * @return 本次实际冲减的期初金额
+     */
+    private BigDecimal offsetInitialFifo(ExpBill sourceBill, String offsetType, BigDecimal remain) {
+        BigDecimal consumed = BigDecimal.ZERO;
+        if (sourceBill.getApplyUserId() == null || remain.signum() <= 0) {
+            return consumed;
+        }
+        for (MdLoanInitial row : loanBalanceService.initialRows(sourceBill.getApplyUserId())) {
+            if (remain.signum() <= 0) {
+                break;
+            }
+            BigDecimal avail = loanBalanceService.initialRemaining(row);
+            if (avail.signum() <= 0) {
+                continue;
+            }
+            BigDecimal take = remain.min(avail);
+            ExpLoanOffset o = new ExpLoanOffset();
+            o.setBillId(sourceBill.getId());
+            o.setLoanBillId(LoanBalanceService.sentinelOf(row.getId()));
+            o.setLoanBillNo("期初余额#" + row.getId());
+            o.setOffsetAmount(take);
+            o.setOffsetType(offsetType);
+            o.setOffsetDate(LocalDate.now());
+            o.setCreateBy(currentUserOr(sourceBill.getApplyUserId()));
+            o.setRemark("期初借款冲抵（导入日期 " + row.getImportDate() + "）");
+            expLoanOffsetMapper.insert(o);
+            consumed = consumed.add(take);
+            remain = remain.subtract(take);
+            log.info("单据 {} 按期初借款 FIFO 冲抵期初行 {} 金额 {}（该行剩余 {}）",
+                    sourceBill.getBillNo(), row.getId(), take, avail.subtract(take));
+        }
+        return consumed;
     }
 
     /**

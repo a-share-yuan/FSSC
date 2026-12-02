@@ -30,6 +30,8 @@
       <el-button v-permission="'inv:list'" type="primary" @click="load">查询</el-button>
       <el-button v-permission="'inv:list'" @click="reload">刷新</el-button>
       <el-button v-permission="'inv:export'" size="small" @click="exportCsv">导出</el-button>
+      <el-button v-permission="'inv:certify'" size="small" @click="downloadImportTemplate">下载导入模板</el-button>
+      <el-button v-permission="'inv:certify'" size="small" type="primary" plain @click="openImport">导入认证结果</el-button>
     </div>
 
     <SkeletonList v-if="loading" :rows="8" :cols="5" />
@@ -101,12 +103,32 @@
         <el-button type="warning" @click="submitTransferOut">确认转出</el-button>
       </template>
     </el-dialog>
+
+    <!-- 认证结果 Excel 导入：按发票代码+号码回写，未知票号/非法行逐行报错不落库 -->
+    <el-dialog v-model="importDlg.visible" title="导入认证结果" width="560px" destroy-on-close>
+      <el-alert type="info" :closable="false" style="margin-bottom:12px"
+        title="模板列：发票代码、发票号码、认证状态（已勾选/未勾选/进项转出）、认证所属期（yyyyMM）、认证日期（yyyy-MM-dd）、转出原因。数电票发票代码留空；已勾选行必填所属期，转出行必填原因。" />
+      <el-form label-width="90px">
+        <el-form-item label="Excel 文件">
+          <input type="file" accept=".xlsx" @change="(e) => { importDlg.file = e.target.files[0] || null }" />
+        </el-form-item>
+      </el-form>
+      <el-alert v-if="importDlg.result" :type="importDlg.result.errors?.length ? 'warning' : 'success'" :closable="false"
+        :title="`导入完成：回写 ${importDlg.result.updated} 行，失败 ${importDlg.result.skipped} 行（失败行不落库）`" style="margin-bottom:8px" />
+      <div v-if="importDlg.result?.errors?.length" style="max-height:180px;overflow:auto;font-size:12px;color:#e6a23c;line-height:1.8">
+        <div v-for="(msg, i) in importDlg.result.errors" :key="i">{{ msg }}</div>
+      </div>
+      <template #footer>
+        <el-button @click="importDlg.visible = false">关闭</el-button>
+        <el-button type="primary" :loading="importDlg.saving" @click="handleImport">开始导入</el-button>
+      </template>
+    </el-dialog>
   </el-card>
 <BillTraceDrawer v-model="traceVisible" :bill-id="traceBillId" />
 </template>
 
 <script setup>
-import { onMounted, computed, ref } from 'vue'
+import { onMounted, computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { invoiceApi } from '../../api'
 import SkeletonList from '../../components/SkeletonList.vue'
@@ -186,6 +208,13 @@ function requireSel() {
 async function doCertify() {
   await guardCertify(async () => {
     try {
+      // 前置闸：混选/全选普票时直接给出可读原因，避免后端 200 但 0 张可抵扣的「静默空操作」（D-G5-08）
+      const notDeductible = selRows.value.filter(r => !isDeductible(r))
+      if (notDeductible.length) {
+        ElMessage.warning('仅增值税专用发票可抵扣，以下发票不可勾选：'
+          + notDeductible.map(r => r.invoiceNo || r.id).join('、'))
+        return
+      }
       await ElMessageBox.confirm('确认对所选 ' + selRows.value.length + ' 张发票进行进项认证勾选？', '确认', { type: 'warning' })
       const n = await invoiceApi.certify(requireSel(), certifyPeriod.value)
       // 服务端按「专票→deduct_amount=taxAmount」回填；此处把本次可抵扣合计回显，
@@ -233,6 +262,33 @@ async function loadSummary() {
   await guardFiling(async () => {
     summary.value = await invoiceApi.filingSummary(summaryPeriod.value)
   })
+}
+
+// 认证结果 Excel 导入（税务勾选平台结果回写）：模板下载＋逐行回写/报错清单
+const importDlg = reactive({ visible: false, saving: false, file: null, result: null })
+function openImport() {
+  importDlg.file = null
+  importDlg.result = null
+  importDlg.visible = true
+}
+async function downloadImportTemplate() {
+  try {
+    const blob = await invoiceApi.certifyImportTemplate()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url; a.download = '认证结果导入模板.xlsx'
+    a.click(); URL.revokeObjectURL(url)
+  } catch (e) { ElMessage.error(e.message || String(e)) }
+}
+async function handleImport() {
+  if (!importDlg.file) { ElMessage.warning('请先选择 Excel 文件（.xlsx）'); return }
+  importDlg.saving = true
+  try {
+    const r = await invoiceApi.certifyImport(importDlg.file)
+    importDlg.result = r || { updated: 0, skipped: 0, errors: ['返回为空'] }
+    load()
+  } catch (e) { ElMessage.error(e.message || String(e)) }
+  finally { importDlg.saving = false }
 }
 
 function openRowDetail(row) {

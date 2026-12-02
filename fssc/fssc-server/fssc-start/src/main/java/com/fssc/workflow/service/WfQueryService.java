@@ -1307,6 +1307,42 @@ public class WfQueryService {
     // 审批链全景
 
     /**
+     * 实例运行图底图：给审批人只读预览用的 BPMN XML。
+     *
+     * <p>设计器导出接口挂 wf:design:list / wf:model（管理员权限），业务审批角色拿不到；
+     * 这里与 chain 同口径按 modelKey 取最新模型的 XML（节点键一致才能标色），
+     * 实例视图行缺失的老单据同样退回 wf_task 里找 key。取不到图返回空 bpmnXml，前端只展示文字链。
+     */
+    public Map<String, Object> instanceDiagram(String procInstId) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("modelKey", null);
+        r.put("bpmnXml", "");
+        if (procInstId == null || procInstId.isBlank()) {
+            return r;
+        }
+        WfInstance inst = instanceByProcInstId(procInstId);
+        String modelKey = inst != null ? inst.getModelKey() : null;
+        if (modelKey == null) {
+            WfTask any = taskMapper.selectOne(new LambdaQueryWrapper<WfTask>()
+                    .eq(WfTask::getProcInstId, procInstId)
+                    .orderByDesc(WfTask::getId).last("limit 1"));
+            if (any != null) {
+                modelKey = any.getModelKey();
+            }
+        }
+        if (modelKey == null || modelKey.isBlank()) {
+            return r;
+        }
+        WfModel m = modelMapper.selectOne(new LambdaQueryWrapper<WfModel>()
+                .eq(WfModel::getModelKey, modelKey)
+                .orderByDesc(WfModel::getVersion)
+                .last("limit 1"));
+        r.put("modelKey", modelKey);
+        r.put("bpmnXml", m == null || m.getBpmnXml() == null ? "" : m.getBpmnXml());
+        return r;
+    }
+
+    /**
      * 单据审批链全景：按流程配置的节点顺序给出每一节的状态、办理人、时间与意见。
      *
      * <p>填单侧与审批侧都要回答「走到哪一节了」，但节点配置读接口挂的是配置权限

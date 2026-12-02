@@ -9,6 +9,7 @@ import com.fssc.common.core.PageResult;
 import com.fssc.common.exception.BizException;
 import com.fssc.common.util.AssertUtil;
 import com.fssc.common.util.StrUtil;
+import com.fssc.customer.service.CustomerService;
 import com.fssc.framework.security.UserContext;
 import com.fssc.masterdata.entity.MdSupplier;
 import com.fssc.masterdata.entity.MdSupplierBank;
@@ -43,6 +44,8 @@ public class SupplierService {
     private final MdSupplierBankMapper bankMapper;
     private final MdSupplierContactMapper contactMapper;
     private final MdSupplierQualificationMapper qualMapper;
+    /** 供应商核准后同步往来单位档案（建档规则收在 CustomerService）。 */
+    private final CustomerService customerService;
     private final WfEngineFacade wfEngineFacade;
     private final AuditTrailService auditTrailService;
 
@@ -238,6 +241,14 @@ public class SupplierService {
             after.put("status", "ACTIVE");
             auditTrailService.recordUpdate("SUPPLIER_ADD", id, sup.getSupplierCode(), "md_supplier",
                     String.valueOf(id), before, after, "状态位核准（页面直接核准）");
+        }
+        // 供应商核准即同步往来单位档案：结算/付款的往来单位下拉只读客户档案，
+        // 旧版靠查询接口"按需建户"来补齐，等于 GET 写主数据；改为主数据动作触发。
+        try {
+            sup.setStatus("ACTIVE");
+            customerService.ensureArchiveFromSupplier(sup);
+        } catch (Exception ex) {
+            log.warn("供应商 {} 核准后同步往来单位档案失败（不影响核准本身）: {}", sup.getSupplierCode(), ex.getMessage());
         }
     }
 

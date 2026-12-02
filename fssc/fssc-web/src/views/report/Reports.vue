@@ -262,6 +262,52 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+        <el-tab-pane label="对公待冲销" name="prepayOffset" v-if="tabAllowed('prepayOffset')">
+          <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-radio-group v-model="prepayMode" size="small" @change="switchPrepayMode">
+              <el-radio-button value="summary">按往来单位汇总</el-radio-button>
+              <el-radio-button value="detail">单据明细</el-radio-button>
+            </el-radio-group>
+            <template v-if="prepayMode === 'detail'">
+              <el-input v-model="prepayKw" placeholder="按 单号/往来单位 搜索" clearable style="width:220px" @keyup.enter="loadPrepayOffset" />
+              <el-button size="small" type="primary" @click="loadPrepayOffset">查询</el-button>
+              <el-button size="small" @click="prepayKw = ''; loadPrepayOffset()">重置</el-button>
+            </template>
+            <el-button size="small" type="success" v-permission="'report:export'" @click="exp('prepayOffset', '对公待冲销', 'mode=' + prepayMode)">导出</el-button>
+            <span style="color:#909399;font-size:12px">口径：对公预付有效单中尚未冲销的余额；已记账＝已生成凭证，在途＝凭证未生成</span>
+          </div>
+          <el-table v-if="prepayMode === 'summary'" :data="paged.prepayOffsetRows" size="small" stripe v-loading="loading" max-height="360" empty-text="暂无数据">
+            <el-table-column prop="customerName" label="往来单位" min-width="160" sortable />
+            <el-table-column prop="billCnt" label="单据数" width="80" sortable />
+            <el-table-column prop="prepayAmount" label="预付金额" width="120" sortable :formatter="(r,c,v) => formatMoney(v)" />
+            <el-table-column prop="offsetAmount" label="已冲销金额" width="120" sortable :formatter="(r,c,v) => formatMoney(v)" />
+            <el-table-column prop="inTransitAmount" label="在途未冲销" width="120" sortable :formatter="(r,c,v) => formatMoney(v)" />
+            <el-table-column prop="postedAmount" label="已记账未冲销" width="130" sortable :formatter="(r,c,v) => formatMoney(v)" />
+            <el-table-column prop="balance" label="待冲销余额" width="120" sortable>
+              <template #default="{ row }"><span style="color:#f56c6c;font-weight:600">{{ formatMoney(row.balance) }}</span></template>
+            </el-table-column>
+          </el-table>
+          <el-table v-else :data="paged.prepayOffsetDetailRows" size="small" stripe v-loading="loading" max-height="360" empty-text="暂无数据">
+            <el-table-column prop="billNo" label="单号" width="150" sortable />
+            <el-table-column prop="customerName" label="往来单位" min-width="140" sortable />
+            <el-table-column prop="applyUserName" label="申请人" width="90" sortable />
+            <el-table-column prop="applyDate" label="申请日期" width="110" sortable :formatter="(r,c,v) => formatDate(v)" />
+            <el-table-column prop="prepayAmount" label="预付金额" width="110" sortable :formatter="(r,c,v) => formatMoney(v)" />
+            <el-table-column prop="offsetAmount" label="已冲销金额" width="110" sortable :formatter="(r,c,v) => formatMoney(v)" />
+            <el-table-column prop="balance" label="待冲销余额" width="110" sortable>
+              <template #default="{ row }"><span style="color:#f56c6c;font-weight:600">{{ formatMoney(row.balance) }}</span></template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">{{ statusLabel(row.status) }}</template>
+            </el-table-column>
+            <el-table-column prop="voucherNo" label="凭证号" width="140" sortable />
+            <el-table-column label="阶段" width="100">
+              <template #default="{ row }">
+                <el-tag :type="row.offsetStage === 'POSTED' ? 'success' : 'warning'" size="small">{{ row.offsetStage === 'POSTED' ? '已记账' : '在途' }}</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
         <el-tab-pane label="进项发票统计" name="inputInvoice" v-if="tabAllowed('inputInvoice')">
           <el-table :data="paged.inputInvRows" size="small" stripe v-loading="loading" max-height="360" @selection-change="handleSelectionChange" empty-text="暂无数据">
         <el-table-column type="selection" width="45" />
@@ -440,7 +486,7 @@ const TAB_DOMAIN = {
   eff: 'report:approval:view',
   contract: 'report:contract:view', contractExec: 'report:contract:view',
   ops: 'report:sharing:view', opsEff: 'report:sharing:view', quality: 'report:sharing:view',
-  apAging: 'report:p2p:view', supplierPay: 'report:p2p:view',
+  apAging: 'report:p2p:view', supplierPay: 'report:p2p:view', prepayOffset: 'report:p2p:view',
   // 发票族三张统计（进项/销项/税负）后端端点上只要求 report:view（ReportQueryController 注释明写：
   // 原 P2P/AR/TAX 三把域校验已移除，避免「税务岗缺销项页、部门经理缺税负页」）。
   // 前端若继续按域码门控，页签会被 v-if 整体不渲染 ⇒ 空白页且无任何提示。
@@ -513,7 +559,7 @@ const REPORT_GROUPS = [
     { name: 'budgetAlert', label: t('router.finance.Budget3') } ] },
   { key: 'g-ap', label: '应付与采购付款', feature: 'FSSC_REPORT', items: [
     { name: 'apAging', label: t('router.finance.Payable') }, { name: 'supplierPay', label: t('router.finance.Supplier') },
-    { name: 'inputInvoice', label: t('router.finance.Input') } ] },
+    { name: 'inputInvoice', label: t('router.finance.Input') }, { name: 'prepayOffset', label: '对公待冲销' } ] },
   { key: 'g-ar', label: '应收与销售开票', feature: 'FSSC_REPORT', items: [
     { name: 'arAging', label: t('router.finance.Receivable2') }, { name: 'outputInvoice', label: t('router.finance.Output') } ] },
   { key: 'g-cash', label: '资金与税务', feature: 'FSSC_REPORT', items: [
@@ -616,6 +662,11 @@ const contractExecRows = ref([])
 const budgetAlertRows = ref([])
 const loanOverdueRows = ref([])
 const voucherRows = ref([])
+// 对公待冲销：汇总/明细两套数据源 + 口径切换 + 明细关键字
+const prepayOffsetRows = ref([])
+const prepayOffsetDetailRows = ref([])
+const prepayMode = ref('summary')
+const prepayKw = ref('')
 
 // 逐 tab 本地分页
 // 25 个报表 tab 各自独立 local pager（watch 数据源→setSource，total/页码自动 clamp）；
@@ -633,6 +684,7 @@ const __tabPagedDefs = [
   ['taxRows', taxRows, 'taxBurden'], ['opsEffRows', opsEffRows, 'opsEff'], ['qualityRows', qualityRows, 'quality'], ['imageRows', imageRows, 'image'],
   ['contractExecRows', contractExecRows, 'contractExec'], ['budgetAlertRows', budgetAlertRows, 'budgetAlert'], ['loanOverdueRows', loanOverdueRows, 'loanOverdue'],
   ['voucherRows', voucherRows, 'voucherStats'],
+  ['prepayOffsetRows', prepayOffsetRows, 'prepayOffset'], ['prepayOffsetDetailRows', prepayOffsetDetailRows, 'prepayOffsetDetail'],
 ]
 // paged 用 reactive 包裹：内部 ref 在模板中自动解包（paged.deptRows 直接是数组）
 const paged = reactive({})
@@ -642,7 +694,11 @@ for (const [name, src, key] of __tabPagedDefs) {
   tabPagers[key] = pager
   paged[name] = sliced
 }
-const activePager = computed(() => tabPagers[tab.value] || null)
+const activePager = computed(() => {
+  // 对公待冲销一个页签内汇总/明细两套分页，按当前口径取对应 pager
+  if (tab.value === 'prepayOffset') return tabPagers[prepayMode.value === 'detail' ? 'prepayOffsetDetail' : 'prepayOffset'] || null
+  return tabPagers[tab.value] || null
+})
 
 // ECharts computed options
 const deptChart = computed(() => {
@@ -856,6 +912,20 @@ const REPORTS = {
   budgetAlert: { get: () => reportApi.budgetOverrunAlert(), empty: [], put: (v) => { budgetAlertRows.value = v } },
   loanOverdue: { get: () => reportApi.loanOverdue(), empty: [], put: (v) => { loanOverdueRows.value = v } },
   voucherStats: { get: () => reportApi.voucherStats(), empty: [], put: (v) => { voucherRows.value = v } },
+  // 口径在请求发起时定格进返回值，避免汇总/明细快速切换时在途请求把数据落错表
+  prepayOffset: {
+    get: async () => {
+      const mode = prepayMode.value
+      const rows = mode === 'detail' ? await reportApi.prepayOffsetDetail(prepayKw.value || undefined) : await reportApi.prepayOffset()
+      return { mode, rows }
+    },
+    empty: { mode: 'summary', rows: [] },
+    put: (v) => {
+      const { mode, rows } = v || { mode: 'summary', rows: [] }
+      if (mode === 'detail') prepayOffsetDetailRows.value = rows || []
+      else prepayOffsetRows.value = rows || []
+    },
+  },
 }
 const fetchedReports = new Set()
 /** 权限类失败（HTTP 403 / 业务码 4030）：拦截器已出提示，页内不再补弹，空值兜底即可 */
@@ -901,13 +971,16 @@ async function loadSummary() {
 }
 async function loadComposition() { await fetchReports(['composition'], true) }
 async function loadDetail() { await fetchReports(['detail'], true) }
+// 对公待冲销：切口径/明细查询都强制重取（绕过 fetchedReports 去重）
+function switchPrepayMode() { fetchReports(['prepayOffset'], true) }
+async function loadPrepayOffset() { await fetchReports(['prepayOffset'], true) }
 
 // 导出改走原始 fetch 直取二进制——http 通道会把非 JSON 响应按 code!==0 业务错拒绝，
 // 且无 blob 绕过；xlsx 由后端返回，失败时按 JSON 错误体提示。
-async function exp(kind, name) {
+async function exp(kind, name, query) {
   const path = kind.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase()
   try {
-    const resp = await fetch(`/api/tenant/report/export/${path}`, {
+    const resp = await fetch(`/api/tenant/report/export/${path}${query ? '?' + query : ''}`, {
       headers: store.token ? { Authorization: `Bearer ${store.token}` } : {},
     })
     const ct = resp.headers.get('content-type') || ''

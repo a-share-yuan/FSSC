@@ -86,8 +86,11 @@ async function loadPrepay() {
   // 两个维度都要落到 SQL 上：billSubType 只取预付（否则候选里混进对公结算单），
   // customerId 只取本供应商（否则能选到别家的预付，冲销会串户）。
   // 服务端 myPage 此前不认这两个参数，传了也被静默忽略。
+  // status 必须同时收 APPROVED 与 PAID：预付单付完款才是常态（APPROVED→PAID），
+  // 只认 APPROVED 会把「已付款的预付款」整片排除，尾款只能按全额录入＝重复付款。
+  // 逗号多值由服务端 myPage 转 IN（单值仍走 eq，其他候选面零影响）。
   const list = (await billApi.myPage({
-    pageNum: 1, pageSize: 100, billType: 'PAY', billSubType: 'PREPAY', status: 'APPROVED',
+    pageNum: 1, pageSize: 100, billType: 'PAY', billSubType: 'PREPAY', status: 'APPROVED,PAID',
     customerId: props.customerId,
   })).list || []
   prepayCandidates.value = list.map((x) => ({

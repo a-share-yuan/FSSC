@@ -215,7 +215,7 @@ public class WfQueryController {
      * 单据审批链全景（全节点 + 已过/当前/待到达 + 办理人与意见），填单侧与审批侧共用。
      *
      * <p>不挂 wf:node:list / wf:history:list：业务角色看不到节点配置也读不到历史分页，
-     * 却必须知道单据走到了哪一节。不靠「实例 UUID 不可枚举」——见下方 归属校验。
+     * 却必须知道单据走到了哪一节。门禁不靠「实例 UUID 不可枚举」——见下方 归属校验。
      */
     @GetMapping("/chain")
     public Result<List<Map<String, Object>>> chain(@RequestParam String procInstId) {
@@ -224,6 +224,18 @@ public class WfQueryController {
         // 而单据联查侧同类查询早被 OrgGuard 拒 403 ⇒ 补齐，规则一致。
         wfReadGuard.assertInstanceReadable(procInstId);
         return Result.success(wfQueryService.chain(procInstId));
+    }
+
+    /**
+     * 实例运行图底图（BPMN XML，只读预览用），与 {@code /chain} 配套给审批端标色。
+     *
+     * <p>不挂 wf:design:list / wf:model：设计器导出是管理员权限，业务审批角色拿不到，
+     * 但看自己单据的流程图是审批的基本诉求。归属校验与 /chain 完全一致。
+     */
+    @GetMapping("/instance-diagram")
+    public Result<Map<String, Object>> instanceDiagram(@RequestParam String procInstId) {
+        wfReadGuard.assertInstanceReadable(procInstId);
+        return Result.success(wfQueryService.instanceDiagram(procInstId));
     }
 
     @RequiresPerm("wf:cc:list")
@@ -245,7 +257,7 @@ public class WfQueryController {
     /**
      * 抄送候选人（只读）：审批弹窗「抄送给」多选的数据源。
      *
-     * <p>不挂权限码，与 {@code /cc/mine} 同一规则 —— 能审批的人本就看得见同事姓名，此处不额外设。
+     * <p>不挂权限码，与 {@code /cc/mine} 同一规则 —— 能审批的人本就看得见同事姓名，此处不额外设门禁。
      * 返回范围限本租户<b>在职</b>用户、排除管理员，上限 500 条。
      */
     @GetMapping("/cc/candidates")

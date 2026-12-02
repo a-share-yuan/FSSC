@@ -131,7 +131,7 @@
     </el-form>
     <template #footer>
       <el-button @click="dlgAsset = false">{{ cardReadonly ? '关闭' : '取消' }}</el-button>
-      <el-button v-if="!cardReadonly" type="primary" @click="saveAsset">保存</el-button>
+      <el-button v-if="!cardReadonly" type="primary" @click="saveAsset">保存并提交审批</el-button>
     </template>
   </el-dialog>
 

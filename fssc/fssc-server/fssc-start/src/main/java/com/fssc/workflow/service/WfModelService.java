@@ -4,20 +4,40 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fssc.common.core.ErrorCode;
 import com.fssc.common.core.PageResult;
+import com.fssc.common.entity.TenantAuditBase;
 import com.fssc.common.exception.BizException;
 import com.fssc.common.util.AssertUtil;
 import com.fssc.framework.tenant.TenantContext;
 import com.fssc.workflow.entity.WfBusinessFlow;
 import com.fssc.workflow.entity.WfModel;
+import com.fssc.workflow.entity.WfNodeConfig;
+import com.fssc.workflow.entity.WfProcessConfig;
 import com.fssc.workflow.mapper.WfBusinessFlowMapper;
 import com.fssc.workflow.mapper.WfModelMapper;
+import com.fssc.workflow.mapper.WfNodeConfigMapper;
+import com.fssc.workflow.mapper.WfProcessConfigMapper;
+import java.io.StringReader;
+import java.io.StringWriter;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import jakarta.annotation.PostConstruct;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.repository.Deployment;
+import org.flowable.engine.repository.ProcessDefinition;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
 
 /** 流程模型（wf_model，BPMN 草稿，带 tenant_id）。 */
 @Slf4j
@@ -27,6 +47,9 @@ public class WfModelService {
 
     private final WfModelMapper modelMapper;
     private final WfBusinessFlowMapper wfBusinessFlowMapper;
+    /** OPT-06 一键复制：节点配置与路由绑定随模型一起克隆 */
+    private final WfNodeConfigMapper nodeConfigMapper;
+    private final WfProcessConfigMapper processConfigMapper;
     private final WfBpmnTemplateService bpmnTemplateService;
     private final RepositoryService repositoryService;
     /** 每次真实部署把 XML 快照 + 统一 diff 落到仓库目录，流程变更可追溯 */
@@ -231,11 +254,49 @@ public class WfModelService {
         }
     }
 
+    /**
+     * 启用/停用模型，并联动 Flowable 流程定义的激活/挂起（OPT-04）。
+     *
+     * <p>只改 {@code wf_model.status} 时引擎不认这张配置表——停用后
+     * {@code startProcessInstanceByKey} 照样能发起（启动侧 {@code rejectIfModelOffline}
+     * 是第一道闸，这里的 suspend 是第二道，双保险）。
+     *
+     * <p>定义取法与启动入口统一规则：本租户 {@code latestVersion()}（见 {@link EngineTenantScope}）。
+     * 从未部署（查无定义）只改状态不报错。<b>不级联挂起在途实例</b>——与 {@link #delete}
+     * 的"不替用户终止在途"统一规则，启停只管后续新发起的单据。
+     *
+     * <p>引擎动作先于改状态：引擎调用失败则整体不动，避免留下"库已停用、引擎仍可启动"的半态。
+     */
     public void enable(Long id, boolean enable) {
+        WfModel old = modelMapper.selectById(id);
+        if (old == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模型不存在: " + id);
+        }
+        ProcessDefinition def = EngineTenantScope.definitionQuery(repositoryService)
+                .processDefinitionKey(old.getModelKey()).latestVersion().singleResult();
+        if (def != null) {
+            try {
+                // 幂等：已挂起/已激活时不再重复调用（引擎对重复操作会抛异常）
+                if (enable) {
+                    if (def.isSuspended()) {
+                        repositoryService.activateProcessDefinitionById(def.getId());
+                    }
+                } else if (!def.isSuspended()) {
+                    repositoryService.suspendProcessDefinitionById(def.getId());
+                }
+            } catch (Exception ex) {
+                log.error("流程定义{}失败 modelKey={} procDefId={}",
+                        enable ? "激活" : "挂起", old.getModelKey(), def.getId(), ex);
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        (enable ? "启用" : "停用") + "流程定义失败: " + ex.getMessage());
+            }
+        }
         WfModel m = new WfModel();
         m.setId(id);
         m.setStatus(enable ? "DEPLOYED" : "DISABLED");
         modelMapper.updateById(m);
+        log.info("流程模型已{} modelKey={} id={} procDefId={}",
+                enable ? "启用" : "停用", old.getModelKey(), id, def == null ? null : def.getId());
     }
 
     /**
@@ -270,5 +331,152 @@ public class WfModelService {
         }
         modelMapper.hardDelete(id);
         log.info("流程模型已删除 modelKey={} id={}（删除前在途实例数=0）", m.getModelKey(), id);
+    }
+
+    /**
+     * 一键复制（OPT-06）：克隆模型 + 节点配置 + 路由绑定，产出可独立演进的草稿副本。
+     *
+     * <p>副本 {@code version=1 / status=DRAFT}，不携带 deploy_id/proc_def_id，须人工发布后才进引擎；
+     * <b>不复制在途实例</b>。租户字段直接取用源行（克隆属本租户内的配置动作）。
+     *
+     * <p>两处刻意的安全口径：
+     * <ul>
+     *   <li>BPMN 里的 {@code process id} 同步改写为新 model_key——引擎按 XML 里的 process id
+     *       登记定义 key，不改写则副本一旦发布会以<b>源 key</b> 部署新版本，直接接管源流程的在办与新单；</li>
+     *   <li>克隆出的路由行 {@code status=DISABLED}——{@code resolveModelKey} 只读 NORMAL，
+     *       若直接取用 NORMAL，同 bizType 同 priority 的副本行会立刻参与路由竞争，复制动作本身就改变了线上流向。
+     *       副本启用由人工在「流程绑定」里显式打开。</li>
+     * </ul>
+     *
+     * @param newModelKey 新模型编码；留空则按 源编码_COPY（冲突时 _COPY2/_COPY3…）自动生成
+     * @param newModelName 新模型名称；留空则 源名称＋"副本"
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> copy(Long id, String newModelKey, String newModelName) {
+        WfModel src = modelMapper.selectById(id);
+        if (src == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模型不存在: " + id);
+        }
+        String key = newModelKey == null ? "" : newModelKey.trim();
+        if (key.isEmpty()) {
+            String base = src.getModelKey() + "_COPY";
+            key = base;
+            for (int i = 2; keyExists(key); i++) {
+                if (i > 99) {
+                    throw new BizException(ErrorCode.PARAM_INVALID,
+                            "自动生成的模型编码均已占用，请手动指定一个新编码");
+                }
+                key = base + i;
+            }
+        } else if (keyExists(key)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模型标识已存在: " + key);
+        }
+        if (key.length() > 64) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模型标识不能超过 64 个字符");
+        }
+
+        WfModel copy = new WfModel();
+        BeanUtils.copyProperties(src, copy);
+        resetAudit(copy);
+        copy.setModelKey(key);
+        copy.setModelName(newModelName == null || newModelName.isBlank()
+                ? src.getModelName() + "副本" : newModelName.trim());
+        copy.setVersion(1);
+        copy.setStatus("DRAFT");
+        copy.setDeployId(null);
+        copy.setProcDefId(null);
+        copy.setTenantId(src.getTenantId());
+        copy.setBpmnXml(rewriteProcessKey(src.getBpmnXml(), key));
+        modelMapper.insert(copy);
+
+        List<WfNodeConfig> nodes = nodeConfigMapper.selectList(new LambdaQueryWrapper<WfNodeConfig>()
+                .eq(WfNodeConfig::getModelKey, src.getModelKey()));
+        for (WfNodeConfig n : nodes) {
+            WfNodeConfig c = new WfNodeConfig();
+            BeanUtils.copyProperties(n, c);
+            resetAudit(c);
+            c.setModelKey(key);
+            c.setTenantId(n.getTenantId());
+            nodeConfigMapper.insert(c);
+        }
+
+        List<WfProcessConfig> routes = processConfigMapper.selectList(new LambdaQueryWrapper<WfProcessConfig>()
+                .eq(WfProcessConfig::getModelKey, src.getModelKey()));
+        for (WfProcessConfig r : routes) {
+            WfProcessConfig c = new WfProcessConfig();
+            BeanUtils.copyProperties(r, c);
+            resetAudit(c);
+            c.setModelKey(key);
+            c.setTenantId(r.getTenantId());
+            c.setConfigName(r.getConfigName() + "副本");
+            c.setStatus("DISABLED");
+            processConfigMapper.insert(c);
+        }
+
+        log.info("流程模型已复制 srcKey={} newKey={} newId={} 节点配置={} 路由绑定={}",
+                src.getModelKey(), key, copy.getId(), nodes.size(), routes.size());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", copy.getId());
+        out.put("modelKey", key);
+        out.put("modelName", copy.getModelName());
+        out.put("nodeCount", nodes.size());
+        out.put("routeCount", routes.size());
+        return out;
+    }
+
+    private boolean keyExists(String modelKey) {
+        return modelMapper.selectCount(new LambdaQueryWrapper<WfModel>()
+                .eq(WfModel::getModelKey, modelKey)) > 0;
+    }
+
+    /** 克隆行落库前清掉主键与审计列：审计人/时间由 MetaObjectHandler 按当前操作人重填，不沿用源行的 */
+    private void resetAudit(TenantAuditBase e) {
+        e.setId(null);
+        e.setCreateBy(null);
+        e.setCreateTime(null);
+        e.setUpdateBy(null);
+        e.setUpdateTime(null);
+        e.setDelFlag(null);
+    }
+
+    /**
+     * 把 BPMN 的 process id（及图形平面 BPMNPlane 的 bpmnElement 引用）改写为新 key。
+     * 空 XML（纯草稿）原样返回；有 XML 却解析不出 process 则拒绝复制——
+     * 带着旧 key 的副本发布即接管源流程，宁可失败也不产出这种副本。
+     */
+    private String rewriteProcessKey(String xml, String newKey) {
+        if (xml == null || xml.isBlank()) {
+            return xml;
+        }
+        try {
+            DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+            dbf.setNamespaceAware(true);
+            dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            dbf.setXIncludeAware(false);
+            dbf.setExpandEntityReferences(false);
+            Document doc = dbf.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+            NodeList procs = doc.getElementsByTagNameNS("*", "process");
+            if (procs.getLength() == 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "源模型 BPMN 中没有流程定义（process），无法复制");
+            }
+            Element proc = (Element) procs.item(0);
+            String oldId = proc.getAttribute("id");
+            proc.setAttribute("id", newKey);
+            NodeList planes = doc.getElementsByTagNameNS("*", "BPMNPlane");
+            for (int i = 0; i < planes.getLength(); i++) {
+                Element plane = (Element) planes.item(i);
+                if (oldId.equals(plane.getAttribute("bpmnElement"))) {
+                    plane.setAttribute("bpmnElement", newKey);
+                }
+            }
+            StringWriter sw = new StringWriter();
+            TransformerFactory.newInstance().newTransformer()
+                    .transform(new DOMSource(doc), new StreamResult(sw));
+            return sw.toString();
+        } catch (BizException be) {
+            throw be;
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "源模型 BPMN 解析失败，无法复制: " + ex.getMessage());
+        }
     }
 }

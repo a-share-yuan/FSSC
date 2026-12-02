@@ -37,7 +37,7 @@ vi.mock('@/api', () => ({
     page: vi.fn(() => Promise.resolve({ list: [{ id: 8001, invoiceNo: '24312000000099998888', invoiceDate: '2026-09-10', sellerName: '示例供应商', amount: 1234.56, taxAmount: 69.88, verifyStatus: 'PASS', lockStatus: 'LOCKED_IN_USE' }] })),
   },
   fileApi: { detail: vi.fn(() => Promise.resolve({ fileName: 'a.pdf', fileSuffix: 'pdf' })) },
-  // 组件按权限决定是否请求审批历史/关联发票（utils/perm 读 store.user.perms），
+  // 组件按权限门禁决定是否请求审批历史/关联发票（utils/perm 读 store.user.perms），
   // mock 必须一并给出 store，否则 setup 里 hasPerm 取不到导出直接抛错。
   store: { user: { perms: ['wf:history:list', 'inv:list'] } },
 }))

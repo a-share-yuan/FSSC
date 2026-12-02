@@ -6,13 +6,19 @@ import com.fssc.common.core.ErrorCode;
 import com.fssc.common.core.PageQuery;
 import com.fssc.common.core.PageResult;
 import com.fssc.common.exception.BizException;
+import com.fssc.framework.tenant.TenantContext;
 import com.fssc.sharing.entity.VoucherTemplate;
+import com.fssc.sharing.entity.VoucherTemplateLine;
+import com.fssc.sharing.mapper.VoucherTemplateLineMapper;
 import com.fssc.sharing.mapper.VoucherTemplateMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 /** 凭证模板管理服务：CRUD + 按来源类型和金额区间匹配最合适的模板 */
@@ -22,6 +28,7 @@ import java.util.List;
 public class VoucherTemplateService {
 
     private final VoucherTemplateMapper voucherTemplateMapper;
+    private final VoucherTemplateLineMapper voucherTemplateLineMapper;
 
     /** 创建模板，校验 templateCode 唯一性 */
     public Long create(VoucherTemplate tpl) {
@@ -69,6 +76,74 @@ public class VoucherTemplateService {
             voucherTemplateMapper.updateById(exist);
         }
         voucherTemplateMapper.deleteById(id);
+        // 行定义随模板退场（物理删，行表无软删）
+        voucherTemplateLineMapper.delete(
+                new LambdaQueryWrapper<VoucherTemplateLine>().eq(VoucherTemplateLine::getTemplateId, id));
+    }
+
+    /** 模板行定义查询（按行号升序）；空列表＝该模板走原单借贷科目对路径 */
+    public List<VoucherTemplateLine> listLines(Long templateId) {
+        return voucherTemplateLineMapper.selectList(
+                new LambdaQueryWrapper<VoucherTemplateLine>()
+                        .eq(VoucherTemplateLine::getTemplateId, templateId)
+                        .orderByAsc(VoucherTemplateLine::getLineNo));
+    }
+
+    /**
+     * 行定义整表重存（先物理删后插＋重编行号）。
+     * 清空全部行并保存＝回到单借贷科目对兜底路径（存量模板默认态）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void saveLines(Long templateId, List<VoucherTemplateLine> lines) {
+        if (voucherTemplateMapper.selectById(templateId) == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模板不存在: " + templateId);
+        }
+        List<VoucherTemplateLine> rows = lines == null ? new ArrayList<>() : lines;
+        for (VoucherTemplateLine l : rows) {
+            validateLine(l);
+        }
+        voucherTemplateLineMapper.delete(
+                new LambdaQueryWrapper<VoucherTemplateLine>().eq(VoucherTemplateLine::getTemplateId, templateId));
+        int no = 1;
+        LocalDateTime now = LocalDateTime.now();
+        for (VoucherTemplateLine l : rows) {
+            l.setId(null);
+            l.setTemplateId(templateId);
+            l.setTenantId(TenantContext.getTenantId());
+            l.setLineNo(no++);
+            l.setCreateTime(now);
+            voucherTemplateLineMapper.insert(l);
+        }
+    }
+
+    /** 行合法性：方向/来源二值、科目与金额表达式非空、固定比例可解析且非负（生成侧同口径再校验一次） */
+    private void validateLine(VoucherTemplateLine l) {
+        if (!"D".equals(l.getDirection()) && !"C".equals(l.getDirection())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模板行借贷方向必须为 D（借）或 C（贷）");
+        }
+        if (!"FIXED".equals(l.getSubjectSource()) && !"FIELD".equals(l.getSubjectSource())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模板行科目来源必须为 FIXED（固定编码）或 FIELD（单据字段）");
+        }
+        if (l.getSubjectValue() == null || l.getSubjectValue().isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模板行科目编码/字段名不能为空");
+        }
+        if (!"FIXED_RATIO".equals(l.getAmountSource()) && !"FIELD".equals(l.getAmountSource())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模板行金额来源必须为 FIXED_RATIO（固定比例）或 FIELD（单据金额字段）");
+        }
+        if (l.getAmountExpr() == null || l.getAmountExpr().isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "模板行金额比例/字段名不能为空");
+        }
+        if ("FIXED_RATIO".equals(l.getAmountSource())) {
+            BigDecimal ratio;
+            try {
+                ratio = new BigDecimal(l.getAmountExpr().trim());
+            } catch (NumberFormatException ex) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "模板行固定比例不是合法数值: " + l.getAmountExpr());
+            }
+            if (ratio.signum() < 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "模板行固定比例不能为负: " + l.getAmountExpr());
+            }
+        }
     }
 
     /** 按ID查询 */

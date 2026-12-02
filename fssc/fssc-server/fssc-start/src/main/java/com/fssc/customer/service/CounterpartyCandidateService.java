@@ -59,6 +59,8 @@ public class CounterpartyCandidateService {
     private final CrmCustomerMapper customerMapper;
     private final MdSupplierMapper supplierMapper;
     private final MdSupplierBankMapper supplierBankMapper;
+    /** 建档唯一入口：供应商→往来单位档案的规则收在 CustomerService，候选服务不再自己拼 INSERT。 */
+    private final CustomerService customerService;
 
     /** 供应商在 crm_customer 里的类型标识（与 CustomerService.create 的校验规则一致） */
     private static final String TYPE_SUPPLIER = "SUPPLIER";
@@ -125,15 +127,10 @@ public class CounterpartyCandidateService {
                 hit.put("source", "BOTH");
                 continue;
             }
-            // 不在档案里 ⇒ 建档，产出语义正确的 customer_id
-            Long newId = ensureCustomerArchive(s);
-            if (newId == null) continue;
-            CrmCustomer created = customerMapper.selectById(newId);
-            if (created == null) continue;
-            Map<String, Object> m = toCandidate(created);
-            m.put("source", "SUPPLIER_AUTO");
-            m.put("supplierId", s.getId());
-            out.add(m);
+            // 「客户档案是唯一入口」：本接口是 GET 查询，不允许产生写副作用。
+            // 未建档的供应商不进入候选，改由供应商核准（SupplierService.approve）或
+            // 管理员同步接口（POST /api/tenant/customer/sync-suppliers）建档。
+            log.debug("[往来单位候选] 供应商 {} 尚未建档为往来单位，候选跳过", s.getSupplierCode());
         }
         // 供应商侧字段（supplierId/supplierName/blacklist/accountNo/bankName）最后统一批量补齐：
         // 原先逐行回查供应商 + 默认账户，300 行候选要打 300×2 = 600 条 SQL（实测 121+116 条、~74ms 纯 SQL）。
@@ -148,35 +145,37 @@ public class CounterpartyCandidateService {
      */
     @Transactional(rollbackFor = Exception.class)
     public Long ensureCustomerArchive(MdSupplier s) {
-        if (s == null || StrUtil.isBlank(s.getSupplierCode())) return null;
+        CrmCustomer c = customerService.ensureArchiveFromSupplier(s);
+        return c == null ? null : c.getId();
+    }
+
+    /**
+     * 一次性同步：把本租户尚未建档的供应商补齐为往来单位档案。
+     *
+     * <p>「客户档案是唯一入口」之后，建档只允许由主数据动作触发（供应商核准 / 本同步接口），
+     * 不再由候选查询按需写入。管理员上线或批量导入供应商后跑一次即可，幂等。</p>
+     *
+     * @return 新建档案数
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int syncMissingArchives() {
         Long tenantId = TenantContext.getTenantId();
-        if (tenantId == null) return null;
-
-        Long exist = customerMapper.selectCount(new LambdaQueryWrapper<CrmCustomer>()
-                .eq(CrmCustomer::getTenantId, tenantId)
-                .eq(CrmCustomer::getCustomerCode, s.getSupplierCode().trim()));
-        if (exist != null && exist > 0) {
-            CrmCustomer c = customerMapper.selectOne(new LambdaQueryWrapper<CrmCustomer>()
+        if (tenantId == null) return 0;
+        List<MdSupplier> suppliers = supplierMapper.selectList(new LambdaQueryWrapper<MdSupplier>()
+                .eq(MdSupplier::getTenantId, tenantId)
+                .eq(MdSupplier::getStatus, "NORMAL")
+                .orderByAsc(MdSupplier::getId));
+        int created = 0;
+        for (MdSupplier s : suppliers) {
+            if (StrUtil.isBlank(s.getSupplierCode())) continue;
+            boolean before = customerMapper.selectCount(new LambdaQueryWrapper<CrmCustomer>()
                     .eq(CrmCustomer::getTenantId, tenantId)
-                    .eq(CrmCustomer::getCustomerCode, s.getSupplierCode().trim())
-                    .last("LIMIT 1"));
-            return c != null ? c.getId() : null;
+                    .eq(CrmCustomer::getCustomerCode, s.getSupplierCode().trim())) > 0;
+            customerService.ensureArchiveFromSupplier(s);
+            if (!before) created++;
         }
-
-        CrmCustomer c = new CrmCustomer();
-        c.setTenantId(tenantId);
-        c.setCustomerCode(s.getSupplierCode().trim());
-        c.setCustomerName(StrUtil.isBlank(s.getSupplierName()) ? s.getSupplierCode() : s.getSupplierName());
-        c.setCustomerType(TYPE_SUPPLIER);
-        // 不再逐列拷 contact/phone/address：全仓普查（10-23 16:3x）＝这三列除本服务的自动建档写入位置与 CustomerService 的关键字 LIKE 外零读点，纯影子数据。
-        // 供应商侧的联系方式改由 CustomerService.page 出参时按编码回查，界面「带出联系人」规则不变。
-        // 关键字侧的兜底＝CustomerService.SUPPLIER_CONTACT_EXISTS 联查供应商三列，影子行清空后按 联系人/电话/地址 仍搜得到。
-        c.setStatus(STATUS_ACTIVE);
-        c.setRemark("由供应商主数据自动建档（联系方式取自供应商档案）");
-        customerMapper.insert(c);
-        log.info("[往来单位候选] 供应商 {} 自动建档为往来单位 customer_id={}",
-                c.getCustomerCode(), c.getId());
-        return c.getId();
+        log.info("[往来单位候选] 供应商→往来单位同步完成：新增 {} 条", created);
+        return created;
     }
 
     /** CrmCustomer → 候选 Map（字段名与既有前端用法对齐：id/customerName/customerType）；联系人在此留空，由 {@code CustomerService#page} 的回查规则统一（不要两处各拷一份）。 */

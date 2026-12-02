@@ -102,7 +102,7 @@
               </el-form-item>
             </el-col>
             <!-- SETTLE: 采购订单 + 收货单（三单匹配） -->
-            <el-col v-if="subType === 'SETTLE'" :xs="24" :md="12">
+            <el-col v-if="subType === 'SETTLE' || subType === 'PREPAY'" :xs="24" :md="12">
               <el-form-item :label="$t('pay.corp.lblPoThreeWay')">
                 <el-select v-model="b.form.bill.extJson.poId" filterable clearable style="width: 100%" :placeholder="$t('pay.shared.phPickPo')" @change="(id) => onPoPick(b, id)">
                   <el-option v-for="po in b.pos" :key="po.id" :label="$t('pay.corp.optContractRemaining', { v1: po.poNo, v2: po.supplierName, v3: fmt(Number(po.amount || 0) - Number(po.receivedAmount || 0)) })" :value="po.id" />
@@ -346,6 +346,22 @@ const wb = ref(null)
 // provide wb ref for child components (PayPrepayOffset) to inject
 provide('wb', wb)
 
+// 款项性质（extJson.payType）默认值的兜底：BillWorkbench 的【新建】走 useBill.resetForm()，
+// 它把 extJson 清成 {}；而这里的默认赋值原先只跑在 onMounted 一次，于是新建出来的空白结算单
+// 「付款类型」为空，首次提交被「请选择付款类型」拦下（V4 1B.8 现场复现）。
+// 监听整张 bill 对象：新建（对象被整体替换）、页签切换、草稿载入都会经过这里。
+watch(
+  () => wb.value?.b?.form?.bill,
+  (bill) => {
+    if (!bill || !bill.extJson) return
+    const st = subType.value
+    if ((st === 'PREPAY' || st === 'SETTLE') && (bill.extJson.payType == null || bill.extJson.payType === '')) {
+      bill.extJson.payType = st
+    }
+  },
+  { deep: true, immediate: true }
+)
+
 const props = defineProps({ subType: { type: String, default: 'PREPAY' } })
 // P: 一 TAB = 一菜单——由独立子路由(费用预付款/对公结算)深链进入时，隐藏单据类型切换按钮。
 // (b)：AGENCY(代收代付)/AIR(机票结算) 在流程登记层零登记（BillRouteRegistry/ExpenseWfEventListener
@@ -360,7 +376,7 @@ const formRef = ref(null)
 const payFormRef = ref(null)
 const formRules = computed(() => billRules('PAY', subType.value))
 const shareType = ref('COST_CENTER')
-// 分摊方式恒有默认值（COST_CENTER）——挂 rules 纳入中央框架视野；
+// 分摊方式恒有默认值（COST_CENTER）——挂 rules 纳入中央框架门禁视野；
 // computed 包装只为给 el-form 一个可校验 model，v-model 仍绑 shareType ref 不动
 const shareForm = computed(() => ({ shareType: shareType.value }))
 const shareTypeRules = { shareType: commonRules.select('请选择分摊方式') }
@@ -509,10 +525,11 @@ function onCounterChange(b, id) {
     b.form.bill.extJson.payeeBankName = c.bankName || b.form.bill.extJson.payeeBankName
     refreshSubjectConflict(b)
     if (subjectConflict.value) ElMessage.warning(subjectConflict.value)
-    // 采购订单(PO)只在 SETTLE(费用对公结算/三单匹配)才有意义。
-    // 其他子类型(如 PREPAY 预付)加载它属于无谓请求，且普通制单人往往没有 po:order:list 权限，
-    // 会弹出"无该功能/按钮权限：缺少权限：po:order:list"的误导性报错。
-    if (subType.value === 'SETTLE') loadPos(b, c.customerName)
+    // 采购订单(PO)在 SETTLE(费用对公结算)与 PREPAY(费用预付款)都有意义：
+    // 两页都渲染 PO 下拉(见模板 lblPoThreeWay)，且服务端 checkPrepay 对预付款强制要求
+    // 「合同或 PO」二选一，PO 下拉恒空会让预付款永远过不了付款闸 ⇒ 两类都要加载候选。
+    // loadPos 内部 silent 处理无 po:order:list 权限的情形，不会弹误导性报错。
+    if (subType.value === 'SETTLE' || subType.value === 'PREPAY') loadPos(b, c.customerName)
   }
 }
 /** slot 下发的 b 每轮渲染都是浅拷贝 ⇒ 对 b.pos/b.receipts 整体赋值会丢。
@@ -613,7 +630,9 @@ async function onApplicantChange(b, id) {
  * 避免两处各写一遍、日后再漂移。
  */
 function syncSettleLegs(b) {
-  if (subType.value !== 'SETTLE') return
+  // PREPAY 同样渲染 PO/合同下拉，且 checkPrepay 读顶层 po_id/contract_id 作为预付依据；
+  // 若只在 SETTLE 镜像，预付款即使选了 PO 也写不进顶层列 ⇒ 付款闸仍报「预付款无依据」。
+  if (subType.value !== 'SETTLE' && subType.value !== 'PREPAY') return
   if (b.form.bill.extJson.poId) b.form.bill.poId = b.form.bill.extJson.poId
   if (b.form.bill.extJson.poReceiptId) b.form.bill.poReceiptId = b.form.bill.extJson.poReceiptId
   if (b.form.bill.extJson.contractId) b.form.bill.contractId = b.form.bill.extJson.contractId
@@ -667,7 +686,7 @@ async function onBeforeSubmit(b) {
       return false
     }
   }
-  if (subType.value === 'SETTLE') syncSettleLegs(b)
+  if (subType.value === 'SETTLE' || subType.value === 'PREPAY') syncSettleLegs(b)
   if (subType.value === 'AIR' && b.form.lines.some((l) => l.itemId && !(l.extJson && l.extJson.airPassenger))) {
     ElMessage.warning(t('pay.corp.errNeedPassenger')); return false
   }
@@ -710,7 +729,7 @@ onMounted(async () => {
       // （loadPos 内部会按 extJson.poId 把收货单候选一并备好）。
       const b0 = wb.value?.b
       const cName = b0?.form?.bill?.extJson?.counterName
-      if (subType.value === 'SETTLE' && b0 && cName) loadPos(b0, cName)
+      if ((subType.value === 'SETTLE' || subType.value === 'PREPAY') && b0 && cName) loadPos(b0, cName)
     }
     // 补充：「我的单据→编辑」直接调 loadBillForEdit（不经深链），同样补候选加载。
     // 包装一次：编辑载入完成后按单上往来单位名补 PO/收货单候选（SETTLE 专属）。
@@ -720,7 +739,7 @@ onMounted(async () => {
       wbHost.b.loadBillForEdit = async (row) => {
         const r = await orig(row)
         try {
-          if (subType.value === 'SETTLE') {
+          if (subType.value === 'SETTLE' || subType.value === 'PREPAY') {
             const cn = wbHost.b.form?.bill?.extJson?.counterName
             if (cn) await loadPos(wbHost.b, cn)
           }

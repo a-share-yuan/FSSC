@@ -104,4 +104,11 @@ public class OpPayBatch extends TenantAuditBase {
      */
     @TableField(exist = false)
     private String voucherAnomaly;
+
+    // ── 批次拆分（OPT-28）：母批 SPLIT → 子批各自付款，母批只汇总状态 ──
+
+    /** 父批次ID（子批指向母批；母批为空） */
+    private Long parentBatchId;
+    /** 子批序号（母批内 1..N；母批为空） */
+    private Integer splitSeq;
 }

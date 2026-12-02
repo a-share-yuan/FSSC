@@ -45,7 +45,7 @@ vi.mock('@/api', () => {
 import Pay from './Pay.vue'
 
 /**
- * 回归：「出纳付款」菜单是 op:pay:list，但页面首屏真实调用 pay:batch:* 接口，
+ * 回归：「出纳付款」菜单门禁是 op:pay:list，但页面首屏真实调用 pay:batch:* 接口，
  * 两套码不一致导致 FIN_MANAGER 等 5 个角色进页即弹「缺少权限：pay:batch:list」，
  * CFO 少 pay:batch:create 也会因自动组批报错。此处锁死按接口权限收敛的行为。
  *

@@ -24,12 +24,14 @@ import com.fssc.expense.entity.ExpBillAttach;
 import com.fssc.expense.entity.ExpBillLine;
 import com.fssc.expense.entity.ExpBillPayment;
 import com.fssc.expense.entity.ExpBillRelation;
+import com.fssc.expense.entity.ExpLoanOffset;
 import com.fssc.expense.entity.ExpTravel;
 import com.fssc.expense.mapper.ExpBillAttachMapper;
 import com.fssc.expense.mapper.ExpBillLineMapper;
 import com.fssc.expense.mapper.ExpBillMapper;
 import com.fssc.expense.mapper.ExpBillPaymentMapper;
 import com.fssc.expense.mapper.ExpBillRelationMapper;
+import com.fssc.expense.mapper.ExpLoanOffsetMapper;
 import com.fssc.expense.mapper.ExpTravelMapper;
 import com.fssc.framework.cache.TenantCache;
 import com.fssc.framework.org.OrgGuard;
@@ -46,9 +48,11 @@ import com.fssc.masterdata.entity.MdCity;
 import com.fssc.masterdata.service.PeriodService;
 import com.fssc.masterdata.entity.MdExpenseItem;
 import com.fssc.masterdata.entity.MdExpenseStandard;
+import com.fssc.masterdata.entity.MdLoanLimit;
 import com.fssc.masterdata.mapper.MdCityMapper;
 import com.fssc.masterdata.mapper.MdExpenseItemMapper;
 import com.fssc.masterdata.mapper.MdExpenseStandardMapper;
+import com.fssc.masterdata.mapper.MdLoanLimitMapper;
 import com.fssc.masterdata.service.ExchangeRateService;
 import com.fssc.masterdata.service.FormMetaService;
 import com.fssc.masterdata.service.PostableSubjectResolver;
@@ -95,6 +99,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -125,6 +130,8 @@ public class ExpenseBillService {
     private static final String EXP_STD_DOMAIN = "expenseStandard";
 
     private final ExpBillMapper expBillMapper;
+    /** 预提/待摊下推核销：报销提交时释放对应预提占用，作废草稿时撤销下推登记 */
+    private final com.fssc.glex.service.GlAccrualWriteOffService glAccrualWriteOffService;
     /** 会计期间守卫：关账/冻结期间禁止新建或保存业务单据（G14.6 关账后 409 实证） */
     private final PeriodService periodService;
     private final ExpBillLineMapper expBillLineMapper;
@@ -134,6 +141,7 @@ public class ExpenseBillService {
     private final FormMetaService formMetaService;
     private final ExpBillAttachMapper expBillAttachMapper;
     private final ExpBillRelationMapper expBillRelationMapper;
+    private final ExpLoanOffsetMapper expLoanOffsetMapper;
     private final ExpTravelMapper expTravelMapper;
     private final MdExpenseItemMapper mdExpenseItemMapper;
     /** 制证科目预检：提交时就确认每条费用行能落到末级科目 */
@@ -181,6 +189,10 @@ public class ExpenseBillService {
      * 同包注入，无环（本类只被 ExpenseBillController 依赖）。
      */
     private final ExpenseWfEventListener expenseBizAction;
+    /** 借款额度强控（md_loan_limit）：提交期按 借款人+借款类型 取有效额度行，无配置放行 */
+    private final MdLoanLimitMapper mdLoanLimitMapper;
+    /** 在贷余额统一读口径（在贷单据＋期初未还）：额度累计/台账/还款预分配共用，不另写一套加减 */
+    private final LoanBalanceService loanBalanceService;
 
     // 草稿
 
@@ -339,6 +351,12 @@ public class ExpenseBillService {
             if (bill.getCompanyId() == null) {
                 bill.setCompanyId(u.getCompanyId());
             }
+            // 兜底之后仍为空 ⇒ 账号未归属公司且前端未选：不能让 company_id=NULL 落库，
+            // 否则该单在所有「本公司」口径的列表/报表里都查不到（2026-12-01 退货单同类事故）。
+            if (bill.getCompanyId() == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "所属公司必填：当前账号未归属任何公司，请先选择所属公司再保存");
+            }
             if (bill.getApplyDate() == null) {
                 bill.setApplyDate(LocalDate.now());
             }
@@ -359,7 +377,7 @@ public class ExpenseBillService {
             }
             // 期间守卫：单据期间由申请日期推导（或由前端显式指定）；已关账期间一律拒绝落库。
             // 原来 assertOpen 只接在凭证生成/过账侧，导致关账后仍能「草稿已保存」并写入 exp_bill，
-            // 与手册 §四 4「关账后 409 拦截、查数据库无任何新单」相悖。
+            // 与手册 §四门禁 4「关账后 409 拦截、查数据库无任何新单」相悖。
             // 必须在 insert 之前、companyId 与 periodYear/Month 都已兜底之后调用。
             if (bill.getCompanyId() != null && bill.getPeriodYear() != null && bill.getPeriodMonth() != null) {
                 periodService.assertOpen(bill.getCompanyId(), bill.getPeriodYear(), bill.getPeriodMonth());
@@ -995,7 +1013,8 @@ public class ExpenseBillService {
                     expBillLineMapper.updateById(line);
                 }
             }
-            // ④ 差旅/费用标准校验：超标标记（不拦截，仅提示，审批人据实裁断）；
+            // ④ 差旅/费用标准校验：按标准 controlType 三档执行——
+            //   BLOCK 超标拦截提交；AUTO 超标行金额自动改写为标准额并留痕；WARN/空 仅提示（存量默认行为）。
             //   abroad=true 时住宿/交通/餐饮行换源境外标准（abroad=1 且档位匹配），超标机制沿用；
             //   国内按「申请人职级 × 差旅城市等级」取档，DAY 类按日均金额比较。
             MdExpenseStandard std = findExpenseStandard(line.getItemId(), bill.getCompanyId(), abroad, countryTier,
@@ -1008,10 +1027,34 @@ public class ExpenseBillService {
                     compare = compare.divide(stdTravelDays, 2, RoundingMode.HALF_UP);
                 }
                 if (compare.compareTo(std.getAmount()) > 0) {
-                    line.setOverStd(1);
-                    line.setOverReason(perDay
-                            ? "日均 " + compare + " 元超过标准 " + std.getAmount() + " 元/日"
-                            : "超过报销标准 " + compare.subtract(std.getAmount()) + " 元");
+                    String control = std.getControlType() == null ? "" : std.getControlType().trim().toUpperCase(Locale.ROOT);
+                    BigDecimal over = compare.subtract(std.getAmount());
+                    // HARD 是种子数据里 BLOCK 的同义码（ExpenseStandard.vue 同款别名），一并认作硬控
+                    if ("BLOCK".equals(control) || "HARD".equals(control)) {
+                        throw new BizException(ErrorCode.PARAM_INVALID,
+                                "第" + line.getLineNo() + "行[" + item.getItemName() + "]超出报销标准，禁止提交："
+                                        + (perDay
+                                        ? "日均 " + compare + " 元超过标准 " + std.getAmount() + " 元/日（超额 " + over + " 元/日）"
+                                        : "金额 " + line.getAmount() + " 元超过标准 " + std.getAmount() + " 元（超额 " + over + " 元）")
+                                        + "。该费用项标准为硬控，请调整金额后再提交");
+                    }
+                    if ("AUTO".equals(control)) {
+                        // 自动控制：超标行金额改写为标准额（DAY 类＝日标准×出差天数），原值留痕供审批人核对。
+                        // 改写发生在预算占用之前 ⇒ 占用/付款/校验和都按核减后金额走，不会按原值多占多付。
+                        BigDecimal cap = perDay && stdTravelDays != null && stdTravelDays.signum() > 0
+                                ? std.getAmount().multiply(stdTravelDays).setScale(2, RoundingMode.HALF_UP)
+                                : std.getAmount();
+                        BigDecimal origAmount = line.getAmount();
+                        total = rewriteLineToStandard(bill, line, cap, total);
+                        line.setOverStd(0);
+                        line.setOverReason("标准自动控制：原金额 " + origAmount + " 元已按标准核减（详见备注）");
+                    } else {
+                        // WARN/空：维持现行仅提示，审批人据实裁断
+                        line.setOverStd(1);
+                        line.setOverReason(perDay
+                                ? "日均 " + compare + " 元超过标准 " + std.getAmount() + " 元/日"
+                                : "超过报销标准 " + over + " 元");
+                    }
                 } else {
                     line.setOverStd(0);
                     line.setOverReason(null);
@@ -1058,6 +1101,12 @@ public class ExpenseBillService {
         // 对公付款引用合同 → 不允许超合同金额付款（台账需求：超合同金额付款需使用合同调整）
         if ("PAY".equals(bill.getBillType()) && bill.getContractId() != null) {
             checkContractLimit(bill);
+        }
+
+        // 借款额度强控：单笔＋累计在贷（含期初未还）双闸，与合同限额同环节。
+        // 额度读实时在贷余额（还款核销后自动恢复可用），不落额度占用表；无配置行放行（存量行为不变）。
+        if ("LOAN".equals(bill.getBillType())) {
+            assertLoanLimit(bill, total);
         }
 
         // 预算占用（逐行；控制方式由 bg_scheme.control_type 决定：HARD 拦截 / SOFT 需超支理由 / WARN 放行）
@@ -1195,6 +1244,9 @@ public class ExpenseBillService {
         autoAuditIfEligible(bill, billId, bizType, procInstId, total);
         update.setSubmitTime(LocalDateTime.now());
         expBillMapper.updateById(update);
+        // 预提/待摊下推单：提交即按实际报销额释放对应预提占用（Q2 代判＝下推核销）。
+        // 与提交同事务——释放失败不得留下「报销已提交、预提还占着」的双重占用。
+        glAccrualWriteOffService.releaseForClaim(billId);
         // 驳回方式（reject_type）描述的是"这一单上次被怎么退的"。重提后它已不是本单的当前状态，
         // 不清就会残留：任何按它统计"在途驳回单"的报表都会把已付/已批单据算成刚被驳回。
         // updateById 忽略 null 字段（MyBatis-Plus 默认非空更新），清列必须走条件更新显式 set null。
@@ -1287,6 +1339,19 @@ public class ExpenseBillService {
         if (remain.signum() <= 0 || bill.getApplyUserId() == null) {
             return;
         }
+        // 期初余额排在 FIFO 队首（与审批通过环节 repayLoan 同一顺序）：期初未走单据占用链、
+        // 无预算占用可冲，这里只消耗还款额不写流水——否则提单期会把本应冲期初的还款额
+        // 预分配到真实借款单上多释放预算，审批期再靠 alignLoanOccupy 回补就晚了一拍。
+        BigDecimal initAvail = loanBalanceService.initialBalance(bill.getApplyUserId());
+        BigDecimal initTake = remain.min(initAvail);
+        if (initTake.signum() > 0) {
+            log.info("还款单 {} 提交预分配：期初借款余额先冲 {}（期初剩余 {}），剩余 {} 再按借款单 FIFO 冲减预算",
+                    bill.getBillNo(), initTake, initAvail, remain.subtract(initTake));
+            remain = remain.subtract(initTake);
+        }
+        if (remain.signum() <= 0) {
+            return;
+        }
         List<ExpBill> loans = expBillMapper.selectList(new LambdaQueryWrapper<ExpBill>()
                 .eq(ExpBill::getApplyUserId, bill.getApplyUserId())
                 .eq(ExpBill::getBillType, "LOAN")
@@ -1312,6 +1377,141 @@ public class ExpenseBillService {
             log.warn("还款单 {}（billId={}）提交时无可冲减的借款预算占用，未写 bg_occupy 流水",
                     bill.getBillNo(), billId);
         }
+    }
+
+    /**
+     * 借款额度强控（md_loan_limit 接线）：按 借款人+借款类型 取有效额度行，逐行校验
+     * ①单笔金额 ≤ limitAmount；②累计在贷余额（含期初未还）＋本笔 ≤ limitAmount。
+     *
+     * <p>无配置行＝放行并留痕（存量行为兼容，不新增硬拦）；停用行不生效；
+     * exception_flag=1 的例外人员行＝放行并留痕（不受单笔/累计闸拦截）。
+     * 在贷余额取 {@link LoanBalanceService#outstandingBalance}——与台账/还款 FIFO 统一规则，
+     * 实时读台账净额，还款核销后额度自动恢复可用，不落额度占用表。</p>
+     */
+    private void assertLoanLimit(ExpBill bill, BigDecimal amount) {
+        Long userId = bill.getApplyUserId();
+        if (userId == null || amount == null) {
+            return;
+        }
+        String loanType = loanTypeOf(bill);
+        List<MdLoanLimit> limits = mdLoanLimitMapper.selectList(new LambdaQueryWrapper<MdLoanLimit>()
+                .eq(MdLoanLimit::getUserId, userId)
+                .in(MdLoanLimit::getStatus, "NORMAL", "ACTIVE", "ENABLED"));
+        List<MdLoanLimit> matched = new ArrayList<>();
+        for (MdLoanLimit l : limits) {
+            if (loanTypeMatches(loanType, l.getLoanType()) && l.getLimitAmount() != null) {
+                matched.add(l);
+            }
+        }
+        if (matched.isEmpty()) {
+            log.info("借款单 {}（借款人 {}，类型 {}）未配置有效借款额度，放行", bill.getBillNo(), userId, loanType);
+            return;
+        }
+        BigDecimal outstanding = loanBalanceService.outstandingBalance(userId);
+        for (MdLoanLimit l : matched) {
+            // 例外人员（exception_flag=1）：该行额度闸放行并留痕，与"未配置额度放行"同一留痕形态
+            if (l.getExceptionFlag() != null && l.getExceptionFlag() == 1) {
+                log.info("借款单 {}（借款人 {}，类型 {}）命中例外人员额度行（id={}，额度 {}），单笔/累计额度闸例外放行",
+                        bill.getBillNo(), userId, loanType, l.getId(), l.getLimitAmount());
+                continue;
+            }
+            BigDecimal limit = l.getLimitAmount();
+            if (amount.compareTo(limit) > 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "本笔借款金额 " + amount + " 元超过单笔借款额度 " + limit
+                                + " 元，请调整借款金额，或联系管理员调整额度后再提交");
+            }
+            if (outstanding.add(amount).compareTo(limit) > 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "累计在贷余额 " + outstanding + " 元（含期初未还）＋本笔借款 " + amount
+                                + " 元超出借款额度 " + limit + " 元，请先归还部分借款，或联系管理员调整额度后再提交");
+            }
+        }
+    }
+
+    /** 借款类型取 extJson.loanType（LoanApply.vue 下拉 LOAN/PETTY），缺省按 LOAN（存量单据未带该键） */
+    private static String loanTypeOf(ExpBill bill) {
+        String ext = bill.getExtJson();
+        if (ext != null && !ext.isBlank()) {
+            try {
+                JsonNode n = new ObjectMapper().readTree(ext).get("loanType");
+                if (n != null && !n.isNull() && !n.asText().isBlank()) {
+                    return n.asText().trim().toUpperCase(Locale.ROOT);
+                }
+            } catch (Exception ignored) {
+                // extJson 非 JSON：按默认 LOAN 处理，与未携带该键同结果
+            }
+        }
+        return "LOAN";
+    }
+
+    /**
+     * 额度行借款类型匹配：主数据页该列是自由文本，现盘存的是中文标签（日常借款），
+     * 实体约定与提单下拉用的是代码（LOAN/PETTY）——两套写法都认，归一到同一语义再比对；
+     * 无法识别的类型标签不套用（避免把别的借款类型的额度误扣到本笔上）。
+     */
+    private static boolean loanTypeMatches(String billType, String limitType) {
+        if (limitType == null || limitType.isBlank()) {
+            return false;
+        }
+        String lt = limitType.trim().toUpperCase(Locale.ROOT);
+        if ("LOAN".equals(billType)) {
+            return "LOAN".equals(lt) || "日常借款".equals(limitType.trim());
+        }
+        if ("PETTY".equals(billType)) {
+            return "PETTY".equals(lt) || "备用金".equals(limitType.trim());
+        }
+        return billType.equals(lt);
+    }
+
+    /**
+     * 标准 AUTO 档的金额改写：行金额核减到标准额，原值记入行备注与日志（沿用 overReason/remark 留痕面）。
+     * 价税/原币/量价随金额等比缩放，保持行级勾稽（R2/R3/量价）在改写后仍成立；
+     * 表头合计在调用方按差额同步，表头价税随净额差值调整（未做价税分离的单据表头价税为空，不动）。
+     *
+     * @return 调整后的明细合计（原合计 − 本行核减额）
+     */
+    private BigDecimal rewriteLineToStandard(ExpBill bill, ExpBillLine line, BigDecimal cap, BigDecimal total) {
+        BigDecimal orig = line.getAmount();
+        if (orig == null || cap == null || cap.compareTo(orig) >= 0) {
+            return total;
+        }
+        BigDecimal ratio = cap.divide(orig, 6, RoundingMode.HALF_UP);
+        BigDecimal delta = orig.subtract(cap);
+        line.setAmount(cap);
+        // 价税拆分过的行：不含税等比缩放，税额取差额兜平（避免两遍四舍五入后 净+税≠金额）
+        if (line.getNetAmount() != null && line.getTaxAmount() != null
+                && (line.getNetAmount().signum() != 0 || line.getTaxAmount().signum() != 0)) {
+            BigDecimal oldNet = line.getNetAmount();
+            BigDecimal oldTax = line.getTaxAmount();
+            BigDecimal newNet = oldNet.multiply(ratio).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal newTax = cap.subtract(newNet);
+            line.setNetAmount(newNet);
+            line.setTaxAmount(newTax);
+            if (bill.getNetAmount() != null) {
+                bill.setNetAmount(bill.getNetAmount().subtract(oldNet.subtract(newNet)));
+            }
+            if (bill.getTaxAmount() != null) {
+                bill.setTaxAmount(bill.getTaxAmount().subtract(oldTax.subtract(newTax)));
+            }
+        }
+        // 原币金额等比缩放（汇率不动），保持 原币×汇率＝本位币 勾稽
+        if (line.getOrigAmount() != null && line.getOrigAmount().signum() != 0) {
+            line.setOrigAmount(line.getOrigAmount().multiply(ratio).setScale(2, RoundingMode.HALF_UP));
+        }
+        if (line.getDeductAmount() != null && line.getDeductAmount().signum() != 0) {
+            line.setDeductAmount(line.getDeductAmount().multiply(ratio).setScale(2, RoundingMode.HALF_UP));
+        }
+        // 量价勾稽：数量不动，单价按金额反算（与 validateAmountReconcile 的反算规则同式）
+        if (line.getQuantity() != null && line.getQuantity().signum() != 0) {
+            line.setUnitPrice(cap.divide(line.getQuantity(), 4, RoundingMode.HALF_UP));
+        }
+        String trace = "[标准自动控制] 原金额 " + orig + " 元，按报销标准核减为 " + cap + " 元（核减 " + delta + " 元）";
+        String remark = line.getRemark();
+        line.setRemark(remark == null || remark.isBlank() ? trace : remark + "；" + trace);
+        log.info("单据 {} 第{}行[{}]标准自动控制：金额 {} → {}（核减 {}），原值已留痕",
+                bill.getBillNo(), line.getLineNo(), line.getItemName(), orig, cap, delta);
+        return total.subtract(delta);
     }
 
     /**
@@ -1780,17 +1980,7 @@ public class ExpenseBillService {
     @DataScope("员工借款台账数据范围")
     public List<Map<String, Object>> loanLedger(Boolean onlyOverdue) {
         LocalDate today = LocalDate.now();
-        LambdaQueryWrapper<ExpBill> qw = new LambdaQueryWrapper<ExpBill>()
-                .and(w -> w.eq(ExpBill::getBillType, "LOAN")
-                        .or().gt(ExpBill::getLoanBalance, BigDecimal.ZERO))
-                .notIn(ExpBill::getStatus, "VOID", "DRAFT", "WITHDRAWN", "REJECTED");
-        DataScopeKit.apply(qw, ExpBill::getCompanyId, ExpBill::getDeptId, ExpBill::getApplyUserId);
-        if (Boolean.TRUE.equals(onlyOverdue)) {
-            qw.isNotNull(ExpBill::getExpectRepayDate)
-                    .lt(ExpBill::getExpectRepayDate, today)
-                    .gt(ExpBill::getLoanBalance, BigDecimal.ZERO);
-        }
-        List<ExpBill> loans = expBillMapper.selectList(qw);
+        List<ExpBill> loans = ledgerLoans(onlyOverdue);
         Map<Long, List<ExpBill>> byUser = loans.stream()
                 .filter(b -> b.getApplyUserId() != null)
                 .collect(Collectors.groupingBy(ExpBill::getApplyUserId));
@@ -1830,9 +2020,240 @@ public class ExpenseBillService {
             row.put("overdue", overdueDays > 0);
             rows.add(row);
         }
+        // 期初未还并入在贷口径（与额度累计/还款 FIFO 同源）：有单用户追加余额，
+        // 纯期初用户（无在贷单据）也补一行——否则导入的期初欠款在台账上凭空消失。
+        // 期初无预计还款日，不参与逾期判定；onlyOverdue 视图不补纯期初行。
+        Map<Long, Map<String, Object>> rowByUser = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            rowByUser.put((Long) row.get("applyUserId"), row);
+        }
+        List<com.fssc.masterdata.entity.MdLoanInitial> initials = loanBalanceService.scopedInitialRows();
+        Map<Long, SysUser> initialUsers = loanBalanceService.usersOf(initials);
+        Map<Long, BigDecimal> initByUser = new LinkedHashMap<>();
+        for (com.fssc.masterdata.entity.MdLoanInitial init : initials) {
+            if (init.getUserId() == null) {
+                continue;
+            }
+            BigDecimal rem = loanBalanceService.initialRemaining(init);
+            if (rem.signum() > 0) {
+                initByUser.merge(init.getUserId(), rem, BigDecimal::add);
+            }
+        }
+        for (Map.Entry<Long, BigDecimal> e : initByUser.entrySet()) {
+            Map<String, Object> row = rowByUser.get(e.getKey());
+            if (row != null) {
+                row.put("loanTotal", ((BigDecimal) row.get("loanTotal")).add(e.getValue()));
+                row.put("balance", ((BigDecimal) row.get("balance")).add(e.getValue()));
+                continue;
+            }
+            if (Boolean.TRUE.equals(onlyOverdue)) {
+                continue;
+            }
+            SysUser u = initialUsers.get(e.getKey());
+            Map<String, Object> initRow = new LinkedHashMap<>();
+            initRow.put("applyUserId", e.getKey());
+            initRow.put("applyUserName", u != null && StringUtils.hasText(u.getNickName())
+                    ? u.getNickName() : String.valueOf(e.getKey()));
+            initRow.put("deptId", u == null ? null : u.getDeptId());
+            initRow.put("companyId", u == null ? null : u.getCompanyId());
+            initRow.put("loanTotal", e.getValue());
+            initRow.put("repaidAmount", BigDecimal.ZERO);
+            initRow.put("balance", e.getValue());
+            initRow.put("unsettledCount", 0);
+            initRow.put("earliestRepayDate", null);
+            initRow.put("overdueDays", 0L);
+            initRow.put("overdue", false);
+            rows.add(initRow);
+        }
         // 余额大的排前面，便于资金岗优先催收
         rows.sort((a, b) -> ((BigDecimal) b.get("balance")).compareTo((BigDecimal) a.get("balance")));
         return rows;
+    }
+
+    /** 台账借款单查询（loanLedger 与 loanLedgerDetail 共用同一道数据范围与状态闸，不另写一套） */
+    private List<ExpBill> ledgerLoans(Boolean onlyOverdue) {
+        LocalDate today = LocalDate.now();
+        LambdaQueryWrapper<ExpBill> qw = new LambdaQueryWrapper<ExpBill>()
+                .and(w -> w.eq(ExpBill::getBillType, "LOAN")
+                        .or().gt(ExpBill::getLoanBalance, BigDecimal.ZERO))
+                .notIn(ExpBill::getStatus, "VOID", "DRAFT", "WITHDRAWN", "REJECTED");
+        DataScopeKit.apply(qw, ExpBill::getCompanyId, ExpBill::getDeptId, ExpBill::getApplyUserId);
+        if (Boolean.TRUE.equals(onlyOverdue)) {
+            qw.isNotNull(ExpBill::getExpectRepayDate)
+                    .lt(ExpBill::getExpectRepayDate, today)
+                    .gt(ExpBill::getLoanBalance, BigDecimal.ZERO);
+        }
+        return expBillMapper.selectList(qw);
+    }
+
+    /**
+     * 借款台账/账龄明细（台账专页）：逐笔在贷借款单＋期初行（来源标记），含账龄分段、逾期标记、
+     * 已还金额与冲抵流水（还款记录联查用）。数据范围与 {@link #loanLedger} 同一道闸；
+     * 在贷判据与 {@code LoanBalanceService#LOAN_OPEN_STATUSES} 同源（余额归零的单不进明细）。
+     *
+     * <p>账龄按借款日（期初行按 importDate）起算：≤30／31-60／61-90／&gt;90 天四段。
+     * 期初行无预计还款日，逾期恒为 false（不虚构到期日）。</p>
+     */
+    @DataScope("借款台账明细数据范围")
+    public Map<String, Object> loanLedgerDetail(Boolean onlyOverdue) {
+        LocalDate today = LocalDate.now();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        List<Long> flowKeys = new ArrayList<>();
+        for (ExpBill b : ledgerLoans(onlyOverdue)) {
+            if (!"LOAN".equals(b.getBillType()) || b.getLoanBalance() == null
+                    || b.getLoanBalance().signum() <= 0
+                    || !LoanBalanceService.LOAN_OPEN_STATUSES.contains(b.getStatus())) {
+                continue;
+            }
+            BigDecimal loanAmount = b.getTotalAmount() == null ? BigDecimal.ZERO : b.getTotalAmount();
+            BigDecimal balance = b.getLoanBalance();
+            LocalDate loanDate = b.getApplyDate();
+            boolean overdue = b.getExpectRepayDate() != null && b.getExpectRepayDate().isBefore(today);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("source", "BILL");
+            row.put("billId", b.getId());
+            row.put("billNo", b.getBillNo());
+            row.put("title", b.getTitle());
+            row.put("applyUserId", b.getApplyUserId());
+            row.put("applyUserName", b.getApplyUserName());
+            row.put("companyId", b.getCompanyId());
+            row.put("deptId", b.getDeptId());
+            row.put("status", b.getStatus());
+            row.put("loanDate", loanDate);
+            row.put("expectRepayDate", b.getExpectRepayDate());
+            row.put("loanAmount", loanAmount);
+            row.put("repaidAmount", loanAmount.subtract(balance));
+            row.put("balance", balance);
+            putAging(row, loanDate, today);
+            row.put("overdue", overdue);
+            row.put("overdueDays", overdue ? ChronoUnit.DAYS.between(b.getExpectRepayDate(), today) : 0L);
+            rows.add(row);
+            flowKeys.add(b.getId());
+        }
+        // 期初行：来源标记 INITIAL，余额＝导入余额 − Σ存活哨兵流水（已还＝哨兵流水合计）
+        List<com.fssc.masterdata.entity.MdLoanInitial> initials = loanBalanceService.scopedInitialRows();
+        Map<Long, SysUser> initialUsers = loanBalanceService.usersOf(initials);
+        for (com.fssc.masterdata.entity.MdLoanInitial init : initials) {
+            BigDecimal balance = loanBalanceService.initialRemaining(init);
+            if (balance.signum() <= 0 || Boolean.TRUE.equals(onlyOverdue)) {
+                continue;
+            }
+            BigDecimal imported = init.getBalance() == null ? BigDecimal.ZERO : init.getBalance();
+            SysUser u = init.getUserId() == null ? null : initialUsers.get(init.getUserId());
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("source", "INITIAL");
+            row.put("initialId", init.getId());
+            row.put("billNo", "期初余额#" + init.getId());
+            row.put("title", "上线导入期初借款" + (init.getRemark() == null ? "" : "（" + init.getRemark() + "）"));
+            row.put("applyUserId", init.getUserId());
+            row.put("applyUserName", StringUtils.hasText(init.getUserName()) ? init.getUserName()
+                    : (u != null && StringUtils.hasText(u.getNickName()) ? u.getNickName() : String.valueOf(init.getUserId())));
+            row.put("companyId", u == null ? null : u.getCompanyId());
+            row.put("deptId", u == null ? null : u.getDeptId());
+            row.put("status", "INITIAL");
+            row.put("loanDate", init.getImportDate());
+            row.put("expectRepayDate", null);
+            row.put("loanAmount", imported);
+            row.put("repaidAmount", loanBalanceService.initialConsumed(init.getId()));
+            row.put("balance", balance);
+            putAging(row, init.getImportDate(), today);
+            row.put("overdue", false);
+            row.put("overdueDays", 0L);
+            rows.add(row);
+            flowKeys.add(LoanBalanceService.sentinelOf(init.getId()));
+        }
+        // 冲抵流水一次批查（含期初哨兵），按被冲抵对象分组挂到行上；源单批查补单号/状态供联查跳转
+        attachOffsetFlows(rows, flowKeys);
+        // 账龄汇总（全量口径，不受前端分页影响）
+        Map<String, Object> summary = new LinkedHashMap<>();
+        BigDecimal totalBalance = BigDecimal.ZERO;
+        BigDecimal overdueBalance = BigDecimal.ZERO;
+        BigDecimal initialBalance = BigDecimal.ZERO;
+        int overdueCount = 0;
+        Map<String, BigDecimal> bucketBalance = new LinkedHashMap<>();
+        Map<String, Integer> bucketCount = new LinkedHashMap<>();
+        for (String bucket : List.of("LE30", "D31_60", "D61_90", "GT90")) {
+            bucketBalance.put(bucket, BigDecimal.ZERO);
+            bucketCount.put(bucket, 0);
+        }
+        for (Map<String, Object> row : rows) {
+            BigDecimal bal = (BigDecimal) row.get("balance");
+            totalBalance = totalBalance.add(bal);
+            String bucket = (String) row.get("agingBucket");
+            bucketBalance.merge(bucket, bal, BigDecimal::add);
+            bucketCount.merge(bucket, 1, Integer::sum);
+            if (Boolean.TRUE.equals(row.get("overdue"))) {
+                overdueCount++;
+                overdueBalance = overdueBalance.add(bal);
+            }
+            if ("INITIAL".equals(row.get("source"))) {
+                initialBalance = initialBalance.add(bal);
+            }
+        }
+        summary.put("totalCount", rows.size());
+        summary.put("totalBalance", totalBalance);
+        summary.put("overdueCount", overdueCount);
+        summary.put("overdueBalance", overdueBalance);
+        summary.put("initialBalance", initialBalance);
+        summary.put("bucketBalance", bucketBalance);
+        summary.put("bucketCount", bucketCount);
+        // 余额大的排前面（与 loanLedger 同序），同级按期初优先展示队首欠款
+        rows.sort((a, b) -> ((BigDecimal) b.get("balance")).compareTo((BigDecimal) a.get("balance")));
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("list", rows);
+        resp.put("summary", summary);
+        return resp;
+    }
+
+    /** 账龄分段：≤30／31-60／61-90／>90（边界日归低段：30→LE30、60→D31_60、90→D61_90） */
+    private static void putAging(Map<String, Object> row, LocalDate loanDate, LocalDate today) {
+        long days = loanDate == null ? 0L : Math.max(0L, ChronoUnit.DAYS.between(loanDate, today));
+        String bucket = days <= 30 ? "LE30" : days <= 60 ? "D31_60" : days <= 90 ? "D61_90" : "GT90";
+        row.put("agingDays", days);
+        row.put("agingBucket", bucket);
+    }
+
+    /** 把 exp_loan_offset 存活流水挂到台账行（还款记录联查）；源单号/状态批查补齐 */
+    private void attachOffsetFlows(List<Map<String, Object>> rows, List<Long> flowKeys) {
+        if (flowKeys.isEmpty()) {
+            return;
+        }
+        List<ExpLoanOffset> flows = expLoanOffsetMapper.selectList(new LambdaQueryWrapper<ExpLoanOffset>()
+                .in(ExpLoanOffset::getLoanBillId, flowKeys)
+                .orderByAsc(ExpLoanOffset::getOffsetDate)
+                .orderByAsc(ExpLoanOffset::getId));
+        if (flows.isEmpty()) {
+            return;
+        }
+        Set<Long> sourceIds = flows.stream().map(ExpLoanOffset::getBillId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, ExpBill> sourceBills = new LinkedHashMap<>();
+        if (!sourceIds.isEmpty()) {
+            for (ExpBill sb : expBillMapper.selectBatchIds(sourceIds)) {
+                sourceBills.put(sb.getId(), sb);
+            }
+        }
+        Map<Long, List<Map<String, Object>>> byTarget = new LinkedHashMap<>();
+        for (ExpLoanOffset o : flows) {
+            ExpBill sb = o.getBillId() == null ? null : sourceBills.get(o.getBillId());
+            Map<String, Object> f = new LinkedHashMap<>();
+            f.put("offsetId", o.getId());
+            f.put("billId", o.getBillId());
+            f.put("billNo", sb == null ? null : sb.getBillNo());
+            f.put("billType", sb == null ? null : sb.getBillType());
+            f.put("billStatus", sb == null ? null : sb.getStatus());
+            f.put("offsetType", o.getOffsetType());
+            f.put("offsetAmount", o.getOffsetAmount());
+            f.put("offsetDate", o.getOffsetDate());
+            f.put("remark", o.getRemark());
+            byTarget.computeIfAbsent(o.getLoanBillId(), k -> new ArrayList<>()).add(f);
+        }
+        for (Map<String, Object> row : rows) {
+            Long key = "INITIAL".equals(row.get("source"))
+                    ? LoanBalanceService.sentinelOf((Long) row.get("initialId"))
+                    : (Long) row.get("billId");
+            row.put("offsetFlows", byTarget.getOrDefault(key, List.of()));
+        }
     }
 
     /** 应付 = 核定规则 − 已冲抵（下限 0）。核定付款优先，其次核定报销，最后申请金额。 */
@@ -2113,6 +2534,9 @@ public class ExpenseBillService {
         update.setId(billId);
         update.setStatus("VOID");
         expBillMapper.updateById(update);
+        // 下推草稿作废：撤销预提核销台账登记（草稿从未释放过预算，这里只回退「已下推」标记，
+        // 否则预提单会被一张废草稿永久占住「已有未提交下推」的名额，无法重新下推）
+        glAccrualWriteOffService.cancelForClaim(billId);
         // 作废即级联——同批办结该单名下非 VOID 凭证（规则与方法注释见 VoucherService）
         int cascaded = voucherService.cascadeVoidBySourceBill(bill, u.getUserId());
         log.info("单据 {} 作废完成（VOID），级联作废凭证 {} 张", bill.getBillNo(), cascaded);
@@ -2277,7 +2701,7 @@ public class ExpenseBillService {
 
     // 状态机：APPROVED→PAID→CLOSED
 
-    /** 报销单/对公付款单 APPROVED→PAID（付款完成时触发，可由 PayBatchService 级联调用） */
+    /** 报销单/对公付款单 APPROVED→PAID（付款完成时触发，可由 PayBatchService 级集成验证用） */
     @Transactional(rollbackFor = Exception.class)
     public void markPaid(Long billId) {
         ExpBill bill = expBillMapper.selectById(billId);
@@ -2451,8 +2875,20 @@ public class ExpenseBillService {
         if (billType != null && !billType.isBlank()) {
             qw.eq(ExpBill::getBillType, billType);
         }
+        // 状态：单值沿用 eq（老调用方零影响）；逗号分隔走 IN。
+        // 预付冲销候选必须同时收 APPROVED 与 PAID —— 预付款付完款才是常态，
+        // 只认 APPROVED 会让「已付款的预付款」从候选里消失，尾款只能全额录入（重复付款风险）。
         if (status != null && !status.isBlank()) {
-            qw.eq(ExpBill::getStatus, status);
+            String st = status.trim();
+            if (st.indexOf(',') >= 0) {
+                List<String> states = Arrays.stream(st.split(","))
+                        .map(String::trim).filter(s -> !s.isEmpty()).toList();
+                if (!states.isEmpty()) {
+                    qw.in(ExpBill::getStatus, states);
+                }
+            } else {
+                qw.eq(ExpBill::getStatus, st);
+            }
         }
         // 子类型（PREPAY/SETTLE/…）：预付冲销候选、预付冲销放开额度等候选面都靠它把范围收窄
         if (billSubType != null && !billSubType.isBlank()) {

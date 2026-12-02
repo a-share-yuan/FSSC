@@ -25,6 +25,7 @@ const H = vi.hoisted(() => {
     myPage: mk(),
     httpGet: vi.fn(() => Promise.resolve({ records: [], total: 0 })),
     myCc: mk(),
+    messagePage: mk(),
   }
 })
 
@@ -36,11 +37,14 @@ vi.mock('@/api', () => {
     backend: { online: true, msg: '' },
     onBackendChange: () => {},
     http: { get: H.httpGet, post: noop, put: noop, delete: noop },
-    wfApi: { todoPage: H.todoPage },
+    wfApi: { todoPage: H.todoPage, todo: vi.fn(() => Promise.resolve([])) },
     billApi: { myPage: H.myPage },
     flowApi: { myCc: H.myCc },
     payApi: { batchPage: H.batchPage },
     sharingApi: { pool: H.pool, receive: noop, finish: noop },
+    // 消息提醒页签与影像预览入口的取数面（挂载即拉本人消息；影像仅点击时取数）
+    messageApi: { page: H.messagePage, read: noop, readAll: noop, unreadCount: () => Promise.resolve(0) },
+    imageApi: { batchList: () => Promise.resolve([]), pages: () => Promise.resolve([]) },
     // 菜单树接口返回的是节点数组，不是分页对象：回 {list:[]} 会让 pathAccess.leafSetOf
     // 在 (ns||[]).forEach 处抛 TypeError（表现为整轮 6 条 unhandled rejection）
     getMenuTree: () => Promise.resolve([]),

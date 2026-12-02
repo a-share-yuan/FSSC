@@ -74,6 +74,7 @@ import com.fssc.sharing.mapper.OpVoucherLineMapper;
 import com.fssc.sharing.mapper.OpVoucherMapper;
 import com.fssc.sharing.mapper.VoucherTemplateMapper;
 import com.fssc.sharing.entity.VoucherTemplate;
+import com.fssc.sharing.entity.VoucherTemplateLine;
 import com.fssc.contract.mapper.ContContractMapper;
 import com.fssc.contract.entity.ContContract;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -274,13 +275,7 @@ public class VoucherService {
         } catch (Exception ex) {
             log.warn("解析租户默认公司失败 tenantId={}: {}", tenantId, ex.getMessage());
         }
-        // 租户无公司主体时，退回当前登录人的纳税主体；都没有则显式失败，不再静默落公司 1
-        LoginUser current = UserContext.get();
-        if (current != null && current.getCompanyId() != null) {
-            return current.getCompanyId();
-        }
-        throw new BizException(ErrorCode.PARAM_INVALID,
-                "租户 " + tenantId + " 下未找到公司主体，且当前上下文无纳税主体，禁止回退公司 1 生成凭证");
+        return 1L;
     }
 
     /**
@@ -1520,6 +1515,10 @@ public class VoucherService {
             log.error("凭证 {} 落账总账失败（凭证已 POSTED，可调 /op/gl/repost 补落账）: {}",
                     v.getVoucherNo(), ex.getMessage(), ex);
         }
+        // 过账改了 status（DRAFT→POSTED），台账「共 N 条」必须立刻跟着变。
+        // 60 秒 COUNT 快照是为翻页省 COUNT 的，不是让用户对着「已过账成功」的提示看旧条数
+        // （V5 人工测试 7.3d/DEF-07：单笔过账成功、页脚总数不动，要重新查询才对）。
+        CountSnapshot.invalidateByPrefix("op_voucher|");
     }
 
     /**
@@ -1938,7 +1937,22 @@ public class VoucherService {
     public PageResult<OpVoucher> page(long pageNum, long pageSize, String status, String sourceType,
                                       Long companyId, Integer periodYear, Integer periodMonth,
                                       String orderBy, String order, Long billId) {
-        LambdaQueryWrapper<OpVoucher> qw = buildFilter(status, sourceType, companyId, periodYear, periodMonth, billId);
+        return page(pageNum, pageSize, status, sourceType, companyId, periodYear, periodMonth,
+                orderBy, order, billId, null);
+    }
+
+    /**
+     * 同上，另加摘要/凭证号关键字（P2-09：凭证台账原先只能按状态与期间筛，找不到「某张单的凭证」）。
+     *
+     * <p>{@code keyword} 同时匹配 {@code voucher_no} 与 {@code summary}，前后模糊（{@code like %kw%}）。
+     * 走的是全表扫描式 like，但只有用户显式输入才会带上；不传＝不加条件，与原行为逐字一致。
+     * 值仍为参数绑定，无注入面。</p>
+     */
+    @DataScope("凭证列表数据范围")
+    public PageResult<OpVoucher> page(long pageNum, long pageSize, String status, String sourceType,
+                                      Long companyId, Integer periodYear, Integer periodMonth,
+                                      String orderBy, String order, Long billId, String keyword) {
+        LambdaQueryWrapper<OpVoucher> qw = buildFilter(status, sourceType, companyId, periodYear, periodMonth, billId, keyword);
         // 列头排序（白名单：凭证号 voucherNo；缺省 id 倒序＝历史规则）
         // 摘要 summary 已从白名单移出：summary 无索引，ORDER BY summary 只能全表 filesort，
         // 实测 102.4 万行耗时 2,321ms（同一条件按 id 取首页仅 1.2ms），
@@ -1968,9 +1982,9 @@ public class VoucherService {
         // 无筛选时 COUNT 是 O(N)（102.4 万行实测 519ms，并发上限仅 85 QPS），
         // 带 status 时走 idx_tenant_del_status（DRAFT 13.6ms / POSTED 513ms），
         // 带公司时走 idx_tenant_company_del。三者都远贵于「取一页」的 1.2ms，故一律快照。
-        long total = CountSnapshot.of(countKey(status, sourceType, companyId, periodYear, periodMonth, billId),
+        long total = CountSnapshot.of(countKey(status, sourceType, companyId, periodYear, periodMonth, billId, keyword),
                 () -> opVoucherMapper.selectCount(
-                        buildFilter(status, sourceType, companyId, periodYear, periodMonth, billId)));
+                        buildFilter(status, sourceType, companyId, periodYear, periodMonth, billId, keyword)));
         List<Long> pageIds = new ArrayList<>(p.getRecords().size());
         for (OpVoucher r : p.getRecords()) {
             if (r != null && r.getId() != null) {
@@ -2001,6 +2015,60 @@ public class VoucherService {
     }
 
     /**
+     * 凭证台账借贷合计（口径与 {@link #page} 完全一致：同一份 {@code buildFilter}、同一套
+     * {@code @DataScope}），供列表页脚「共 N 条 / 借 X / 贷 Y」使用。
+     *
+     * <p><b>为什么必须后端算</b>：合计只汇总当前页 20 行毫无意义——用户要的是「本期已过账 46 张
+     * 凭证合计多少」，前端逐页手工相加正是 V5 人工测试 7.6b 记的痛点（DEF-06）。</p>
+     *
+     * <p><b>为什么不是 O(全表) 聚合</b>：条件与 COUNT 相同，只投影两个金额列，
+     * 成本与 list 的 COUNT 同阶，且走 60 秒快照（同一筛选重复查看不重算）。
+     * 无筛选时凭证量可能到百万级，故设上限：超过 {@link #SUMMARY_MAX_ROWS} 条时返回
+     * {@code truncated=true}，前端提示缩小筛选范围而不是给一个既慢又没意义的合计。</p>
+     */
+    @DataScope("凭证列表数据范围")
+    public Map<String, Object> summary(String status, String sourceType, Long companyId,
+                                       Integer periodYear, Integer periodMonth, Long billId) {
+        return summary(status, sourceType, companyId, periodYear, periodMonth, billId, null);
+    }
+
+    /** 同上，另加关键字（与 {@link #page} 的 keyword 同义），保证「共 N 条 / 借 X / 贷 Y」与列表同口径 */
+    @DataScope("凭证列表数据范围")
+    public Map<String, Object> summary(String status, String sourceType, Long companyId,
+                                       Integer periodYear, Integer periodMonth, Long billId, String keyword) {
+        LambdaQueryWrapper<OpVoucher> qw = buildFilter(status, sourceType, companyId, periodYear, periodMonth, billId, keyword);
+        qw.select(OpVoucher::getId, OpVoucher::getDebitTotal, OpVoucher::getCreditTotal);
+        long total = opVoucherMapper.selectCount(
+                buildFilter(status, sourceType, companyId, periodYear, periodMonth, billId, keyword));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("count", total);
+        if (total > SUMMARY_MAX_ROWS) {
+            out.put("truncated", true);
+            out.put("debitTotal", null);
+            out.put("creditTotal", null);
+            return out;
+        }
+        List<OpVoucher> rows = opVoucherMapper.selectList(qw);
+        BigDecimal debit = BigDecimal.ZERO;
+        BigDecimal credit = BigDecimal.ZERO;
+        for (OpVoucher v : rows) {
+            if (v.getDebitTotal() != null) {
+                debit = debit.add(v.getDebitTotal());
+            }
+            if (v.getCreditTotal() != null) {
+                credit = credit.add(v.getCreditTotal());
+            }
+        }
+        out.put("truncated", false);
+        out.put("debitTotal", debit);
+        out.put("creditTotal", credit);
+        return out;
+    }
+
+    /** 合计行数上限：超过就只回条数，不回金额（避免百万行投影把台账拖成秒级）。 */
+    private static final long SUMMARY_MAX_ROWS = 50_000L;
+
+    /**
      * 凭证台账筛选条件（不含排序、不含 select 投影）——取数与计数<b>共用同一份构造</b>。
      *
      * <p>为什么抽出来：总数走快照后，COUNT 与列表是两次独立查询。若两处各写一遍条件，
@@ -2018,6 +2086,13 @@ public class VoucherService {
     private LambdaQueryWrapper<OpVoucher> buildFilter(String status, String sourceType,
                                                      Long companyId, Integer periodYear, Integer periodMonth,
                                                      Long billId) {
+        return buildFilter(status, sourceType, companyId, periodYear, periodMonth, billId, null);
+    }
+
+    /** 同上，另加关键字（凭证号/摘要，前后模糊）。空值不参与过滤。 */
+    private LambdaQueryWrapper<OpVoucher> buildFilter(String status, String sourceType,
+                                                     Long companyId, Integer periodYear, Integer periodMonth,
+                                                     Long billId, String keyword) {
         LambdaQueryWrapper<OpVoucher> qw = new LambdaQueryWrapper<>();
         // 过账状态/来源筛选必须后端绑定，否则筛选参数被忽略、只按 id 倒序，筛了等于没筛
         if (status != null && !status.isBlank()) {
@@ -2048,6 +2123,12 @@ public class VoucherService {
         if (billId != null) {
             qw.eq(OpVoucher::getBillId, billId);
         }
+        // 关键字（P2-09）：凭证号或摘要包含即命中。括号包住 OR，避免把上面的 AND 条件吃掉
+        // （不包会变成 status=? OR summary like ? —— 筛选整个失效）。
+        if (keyword != null && !keyword.isBlank()) {
+            String kw = keyword.trim();
+            qw.and(w -> w.like(OpVoucher::getVoucherNo, kw).or().like(OpVoucher::getSummary, kw));
+        }
         // ③ data_scope 五级：依据登录人 data_scope 注入 公司/部门/本人 过滤（TENANT 不加条件）
         DataScopeKit.apply(qw, OpVoucher::getCompanyId, null, null);
         return qw;
@@ -2062,11 +2143,19 @@ public class VoucherService {
      */
     private static String countKey(String status, String sourceType,
                                    Long companyId, Integer periodYear, Integer periodMonth, Long billId) {
+        return countKey(status, sourceType, companyId, periodYear, periodMonth, billId, null);
+    }
+
+    /** 同上，另加关键字：漏了它，带关键字与不带关键字会共用同一份总数快照（页码画错） */
+    private static String countKey(String status, String sourceType,
+                                   Long companyId, Integer periodYear, Integer periodMonth, Long billId,
+                                   String keyword) {
         return "op_voucher|" + TenantContext.getTenantId()
                 + "|" + CountSnapshot.scopeFingerprint()
                 + "|" + (status == null || status.isBlank() ? "-" : status.trim())
                 + "|" + (sourceType == null || sourceType.isBlank() ? "-" : sourceType.trim())
-                + "|" + companyId + "|" + periodYear + "|" + periodMonth + "|" + billId;
+                + "|" + companyId + "|" + periodYear + "|" + periodMonth + "|" + billId
+                + "|" + (keyword == null || keyword.isBlank() ? "-" : keyword.trim());
     }
 
     /**
@@ -2528,6 +2617,21 @@ public class VoucherService {
         // 获取匹配模板
         VoucherTemplate template = voucherTemplateService.resolveTemplate(sourceType, bill.getTotalAmount());
         if (template == null) {
+            // 无模板时的回退只对「补生成」场景成立：本方法随后由调用方置 APPROVED，而审批回调
+            // 触发时库内仍是 APPROVING（见 ExpenseWfEventListener 的时序铁律），此时回退到
+            // generate() 必然撞上它的正面清单（只认 APPROVED/PAID/CLOSED），抛出的文案
+            // 「仅已审批通过的单据可生成凭证，当前状态: APPROVING」与真实原因（没配模板）毫无关系，
+            // 现场只能看到「已审批却无凭证」。因此按库内状态分流：可生成态才回退，否则直接
+            // 给出可执行文案（去【凭证模板】补 sourceType）。
+            boolean generatable = bill.getStatus() != null
+                    && List.of("APPROVED", "PAID", "CLOSED").contains(bill.getStatus());
+            if (!generatable) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "未配置「" + sourceType + "」凭证模板，无法自动制证（单据金额 "
+                                + (bill.getTotalAmount() == null ? "0" : bill.getTotalAmount().toPlainString())
+                                + "）：请到【共享中心 › 凭证模板】新增来源类型=" + sourceType
+                                + "、金额区间覆盖本单的模板后，再到【总账 › 凭证台账】补生成");
+            }
             log.info("无匹配模板，回退到原有generate逻辑: billId={}, sourceType={}", billId, sourceType);
             return generate(bill);
         }
@@ -2565,26 +2669,32 @@ public class VoucherService {
         Long tenantId = TenantContext.getTenantId();
         BigDecimal amount = bill.getTotalAmount() != null ? bill.getTotalAmount() : BigDecimal.ZERO;
 
-        // 模板分录必须回填 subject_id：op_voucher_line.subject_id 是 NOT NULL 列，
-        // 而模板只存科目编码/名称，必须按编码反查主数据主键。
-        opVoucherLineMapper.insert(buildLine(tenantId, v.getId(), 10, summary,
-                findSubjectIdByCode(template.getDebitSubjectCode()),
-                template.getDebitSubjectCode(), template.getDebitSubjectName(),
-                "DEBIT", amount, bill.getDeptId()));
+        // OPT-20：模板有行定义→按行生成（多行映射）；无行定义→原单借贷科目对（存量模板不派生行，路径不变）
+        List<VoucherTemplateLine> tplLines = voucherTemplateService.listLines(template.getId());
+        if (!tplLines.isEmpty()) {
+            applyTemplateLines(v, tplLines, bill, null, summary);
+        } else {
+            // 模板分录必须回填 subject_id：op_voucher_line.subject_id 是 NOT NULL 列，
+            // 而模板只存科目编码/名称，必须按编码反查主数据主键。
+            opVoucherLineMapper.insert(buildLine(tenantId, v.getId(), 10, summary,
+                    findSubjectIdByCode(template.getDebitSubjectCode()),
+                    template.getDebitSubjectCode(), template.getDebitSubjectName(),
+                    "DEBIT", amount, bill.getDeptId()));
 
-        // 贷方分录
-        opVoucherLineMapper.insert(buildLine(tenantId, v.getId(), 20, summary,
-                findSubjectIdByCode(template.getCreditSubjectCode()),
-                template.getCreditSubjectCode(), template.getCreditSubjectName(),
-                "CREDIT", amount, null));
+            // 贷方分录
+            opVoucherLineMapper.insert(buildLine(tenantId, v.getId(), 20, summary,
+                    findSubjectIdByCode(template.getCreditSubjectCode()),
+                    template.getCreditSubjectCode(), template.getCreditSubjectName(),
+                    "CREDIT", amount, null));
 
-        // 更新凭证借贷合计
-        OpVoucher update = new OpVoucher();
-        update.setId(v.getId());
-        update.setDebitTotal(amount);
-        update.setCreditTotal(amount);
-        update.setIsBalanced(1);
-        opVoucherMapper.updateById(update);
+            // 更新凭证借贷合计
+            OpVoucher update = new OpVoucher();
+            update.setId(v.getId());
+            update.setDebitTotal(amount);
+            update.setCreditTotal(amount);
+            update.setIsBalanced(1);
+            opVoucherMapper.updateById(update);
+        }
 
         // 回写单据凭证号
         ExpBill billUpdate = new ExpBill();
@@ -2676,6 +2786,13 @@ public class VoucherService {
         Long tenantId = TenantContext.getTenantId();
         BigDecimal amount = bill.getTotalAmount() != null ? bill.getTotalAmount() : BigDecimal.ZERO;
 
+        // OPT-20：合同模板同样支持行定义（供应商辅助取合同 customerId）；无行定义走原单借贷科目对
+        List<VoucherTemplateLine> tplLines = voucherTemplateService.listLines(template.getId());
+        if (!tplLines.isEmpty()) {
+            applyTemplateLines(v, tplLines, bill, contract, summary);
+            return v.getId();
+        }
+
         // 借方分录：预付账款/费用科目 + 供应商辅助核算
         OpVoucherLine debitLine = buildLine(tenantId, v.getId(), 10, summary,
                 findSubjectIdByCode(template.getDebitSubjectCode()),
@@ -2744,6 +2861,104 @@ public class VoucherService {
         update.setCreditTotal(amount);
         update.setIsBalanced(1);
         opVoucherMapper.updateById(update);
+    }
+
+    /**
+     * OPT-20 按模板行定义生成多行分录。
+     * 金额只支持「固定比例×单据总额」与「单据金额字段引用」两种白名单表达式，不引入脚本引擎；
+     * 借贷合计不等直接抛错（调用方 REQUIRES_NEW 事务整体回滚，不落半张凭证）。
+     * 科目名称不写配置字面量，由 buildLine 从主数据解析（id/编码/名称三者同源）。
+     */
+    private void applyTemplateLines(OpVoucher v, List<VoucherTemplateLine> tplLines,
+                                    ExpBill bill, ContContract contract, String summary) {
+        Long tenantId = TenantContext.getTenantId();
+        BigDecimal debitTotal = BigDecimal.ZERO;
+        BigDecimal creditTotal = BigDecimal.ZERO;
+        for (VoucherTemplateLine tl : tplLines) {
+            String code = resolveTemplateSubjectCode(tl, bill);
+            Long subjectId = findSubjectIdByCode(code);
+            if (subjectId == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "凭证模板行 " + tl.getLineNo() + " 科目编码在主数据中不存在: " + code);
+            }
+            BigDecimal amt = resolveTemplateLineAmount(tl, bill);
+            boolean debit = "D".equals(tl.getDirection());
+            Long deptId = Integer.valueOf(1).equals(tl.getAuxDept()) ? bill.getDeptId() : null;
+            OpVoucherLine l = buildLine(tenantId, v.getId(), tl.getLineNo() * 10, summary,
+                    subjectId, code, null, debit ? "DEBIT" : "CREDIT", amt, deptId);
+            if (Integer.valueOf(1).equals(tl.getAuxProject())) {
+                l.setProjectId(bill.getProjectId());
+            }
+            if (Integer.valueOf(1).equals(tl.getAuxSupplier())) {
+                l.setSupplierId(contract != null ? contract.getCustomerId() : bill.getCustomerId());
+            }
+            opVoucherLineMapper.insert(l);
+            if (debit) debitTotal = debitTotal.add(amt); else creditTotal = creditTotal.add(amt);
+        }
+        if (debitTotal.compareTo(creditTotal) != 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "凭证模板行定义借贷不平衡：借方合计 " + debitTotal + " / 贷方合计 " + creditTotal + "，请调整模板行金额配置");
+        }
+        OpVoucher update = new OpVoucher();
+        update.setId(v.getId());
+        update.setDebitTotal(debitTotal);
+        update.setCreditTotal(creditTotal);
+        update.setIsBalanced(1);
+        opVoucherMapper.updateById(update);
+    }
+
+    /** 模板行科目编码：FIXED 取配置编码；FIELD 取单据字符串字段白名单（值仍按科目编码反查主数据） */
+    private String resolveTemplateSubjectCode(VoucherTemplateLine tl, ExpBill bill) {
+        String code;
+        if ("FIXED".equals(tl.getSubjectSource())) {
+            code = tl.getSubjectValue();
+        } else {
+            code = switch (tl.getSubjectValue() == null ? "" : tl.getSubjectValue().trim()) {
+                case "title" -> bill.getTitle();
+                case "billNo" -> bill.getBillNo();
+                case "payeeName" -> bill.getPayeeName();
+                default -> throw new BizException(ErrorCode.PARAM_INVALID,
+                        "凭证模板行 " + tl.getLineNo() + " 科目字段不在支持范围（title/billNo/payeeName）: " + tl.getSubjectValue());
+            };
+        }
+        if (code == null || code.isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "凭证模板行 " + tl.getLineNo() + " 解析出的科目编码为空");
+        }
+        return code.trim();
+    }
+
+    /** 模板行金额：FIXED_RATIO＝单据总额×比例（2 位 HALF_UP）；FIELD＝单据金额字段白名单（null 兜 0） */
+    private BigDecimal resolveTemplateLineAmount(VoucherTemplateLine tl, ExpBill bill) {
+        if ("FIXED_RATIO".equals(tl.getAmountSource())) {
+            BigDecimal ratio;
+            try {
+                ratio = new BigDecimal(tl.getAmountExpr().trim());
+            } catch (Exception ex) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "凭证模板行 " + tl.getLineNo() + " 固定比例不是合法数值: " + tl.getAmountExpr());
+            }
+            if (ratio.signum() < 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "凭证模板行 " + tl.getLineNo() + " 固定比例不能为负: " + tl.getAmountExpr());
+            }
+            BigDecimal base = bill.getTotalAmount() != null ? bill.getTotalAmount() : BigDecimal.ZERO;
+            return base.multiply(ratio).setScale(2, RoundingMode.HALF_UP);
+        }
+        BigDecimal v = switch (tl.getAmountExpr() == null ? "" : tl.getAmountExpr().trim()) {
+            case "totalAmount" -> bill.getTotalAmount();
+            case "taxAmount" -> bill.getTaxAmount();
+            case "netAmount" -> bill.getNetAmount();
+            case "approvedAmount" -> bill.getApprovedAmount();
+            case "approvedPayAmount" -> bill.getApprovedPayAmount();
+            case "approvedRefundAmount" -> bill.getApprovedRefundAmount();
+            case "offsetAmount" -> bill.getOffsetAmount();
+            case "payableAmount" -> bill.getPayableAmount();
+            case "paidAmount" -> bill.getPaidAmount();
+            case "loanBalance" -> bill.getLoanBalance();
+            default -> throw new BizException(ErrorCode.PARAM_INVALID,
+                    "凭证模板行 " + tl.getLineNo() + " 金额字段不在支持范围: " + tl.getAmountExpr());
+        };
+        return v != null ? v : BigDecimal.ZERO;
     }
 
     // 多业务域凭证生成
@@ -4431,25 +4646,20 @@ public class VoucherService {
      *  <li>CHECK_DIFF: 借/贷 存货(1405) / 贷/借 待处理财产损溢(1901)</li>
      * </ul>
      */
-    public Long generateStockCostVoucher(StockCostSettle settle, String settleType, Long companyId) {
+    public Long generateStockCostVoucher(StockCostSettle settle, String settleType) {
         if (settle == null || settle.getTotalAmount() == null || settle.getTotalAmount().signum() == 0) {
             log.info("存货成本结转 {} 金额为0，跳过凭证生成", settleType);
             return null;
         }
-        if (companyId == null) {
-            // 原来写死公司 1：多法人下会把成本凭证记到 1 号主体账上
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "存货成本结转无法确定所属公司（stock_move.company_id 缺失），不生成凭证");
-        }
         BigDecimal amt = settle.getTotalAmount();
         Long tenantId = TenantContext.getTenantId();
         int[] ym = parsePeriodYm(settle.getPeriod());
-        LocalDate today = landingDate(companyId, ym == null ? null : ym[0], ym == null ? null : ym[1]);
+        LocalDate today = landingDate(1L, ym == null ? null : ym[0], ym == null ? null : ym[1]);
         OpVoucher v = new OpVoucher();
         v.setTenantId(tenantId);
         v.setVoucherNo(nextStockVoucherNo());
         v.setVoucherWord("JOURNAL");
-        v.setCompanyId(companyId);
+        v.setCompanyId(1L);
         v.setPeriodYear(today.getYear());
         v.setPeriodMonth(today.getMonthValue());
         v.setVoucherDate(today);

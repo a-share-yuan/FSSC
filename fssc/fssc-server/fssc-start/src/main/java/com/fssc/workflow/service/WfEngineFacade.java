@@ -1749,12 +1749,29 @@ public class WfEngineFacade {
                                                 ? handledInSameSerialGroup(processKey, task.getProcessInstanceId(),
                                                         cfg.getNodeKey(), exclGroup)
                                                 : java.util.Collections.emptySet();
+                                // 制审分离（D-G5-10）：智能推送只看"在办量最少"，不看"这人是不是本单发起人"，
+                                // 于是折旧批 FDP_1 被推回发起人本人（韩志强），而同岗的戴慧敏/张海燕待办为空
+                                // ——节点弹窗里明明写着三个人可办，系统却主动制造了自批。
+                                // 与 {@link #pickByStrategy} 的"先剔提单人"同一规则。剔完无人时 best=null
+                                // ⇒ 退回候选组抢单池（发起人仍可主动领取），不会造出无人可办的死节点。
+                                Long starterUid = null;
+                                try {
+                                    WfInstance pinst = wfQueryService.instanceByProcInstId(task.getProcessInstanceId());
+                                    if (pinst != null) starterUid = pinst.getStartUserId();
+                                } catch (Exception ex) {
+                                    log.debug("智能推送读取实例发起人失败 proc={}: {}",
+                                            task.getProcessInstanceId(), ex.getMessage());
+                                }
                                 Long best = null; long bestLoad = Long.MAX_VALUE;
                                 if (cands != null) for (Long uid : cands) {
                                     if (uid == null || uid <= 0) continue;
                                     SysUser su = sysUserMapper.selectById(uid);
                                     if (su == null || !"NORMAL".equals(su.getStatus())
                                             || Boolean.TRUE.equals(su.getIsAdmin()) || "admin".equals(su.getUserName())) continue;
+                                    if (starterUid != null && starterUid.equals(uid)) {
+                                        log.info("智能推送跳过 userId={}：本实例发起人（制审分离），改派同岗他人或留抢单池", uid);
+                                        continue;
+                                    }
                                     if (serialPrecheck && !isSystemAutoAuditor(uid)
                                             && handledNodesInInstance(task.getProcessInstanceId(), uid)) {
                                         log.info("智能推送跳过 userId={}：本链有连办闸且其已办理本实例节点（推给他必被拒）", uid);
@@ -3557,6 +3574,27 @@ public class WfEngineFacade {
         complete(task.getId(), approved, comment, operUserId);
     }
 
+    /**
+     * 按「单据 + 节点」自动完成在办任务（系统动作，用于执行类节点的结果回填）。
+     * 与 {@link #completeByBill} 的区别：只认指定 taskDefinitionKey，避免把审批节点误办；
+     * 无该节点在办任务时返回 false（幂等：重复回调不报错）。
+     */
+    public boolean completeActiveNode(String bizType, Long bizId, String nodeKey,
+                                      boolean approved, String comment, Long operUserId) {
+        List<Task> tasks = EngineTenantScope.taskQuery(taskService)
+                .processVariableValueEquals("bizType", bizType)
+                .processVariableValueEquals("bizId", bizId)
+                .active()
+                .list();
+        for (Task task : tasks) {
+            if (nodeKey.equals(task.getTaskDefinitionKey())) {
+                complete(task.getId(), approved, comment, operUserId);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 取消僵尸流程实例（仅测试/运维清理用；PROCESS_CANCELLED 不触发业务收尾） */
     public void cancelInstance(String procInstId, String reason) {
         if (EngineTenantScope.processInstanceQuery(runtimeService).processInstanceId(procInstId).singleResult() == null) {
@@ -3619,6 +3657,24 @@ public class WfEngineFacade {
             cancelled++;
         }
         return cancelled;
+    }
+
+    /**
+     * 扫描确认留痕：在流程实例上置 isScan=true。
+     *
+     * <p>扫描工作台在办结扫描任务之前调用；下游节点/后续办理据此判断影像已完成扫描。
+     * 置变量失败只记 warn 不让扫描动作失败——任务办结本身已经推进流程，
+     * 变量只是附加证据，阻塞反而会让扫描岗卡死。</p>
+     */
+    public void markScan(String procInstId) {
+        if (procInstId == null || procInstId.isBlank()) {
+            return;
+        }
+        try {
+            runtimeService.setVariable(procInstId, "isScan", true);
+        } catch (Exception e) {
+            log.warn("流程实例 {} 置 isScan 失败（扫描动作继续）: {}", procInstId, e.getMessage());
+        }
     }
 
     /**
@@ -3796,22 +3852,8 @@ public class WfEngineFacade {
         // 拦截反而破坏 POOL 的既定语义"池内谁做、记录到人"——提单人只要是该岗合法候选人就应能办。
         // 引擎层审批节点没有这个属性；特殊数据权限「创建者无权」讲的是"单据的创建人不能审核自己的
         // 单据"，业务参数「制单与审批不能为同一人」默认否——两处都指审批动作，不覆盖作业。
-        if (isDenySelfEnabled() && !nodeOrgResolver.isPoolTask(task)) {
-            if (self != null && operator.equals(self.getStartUserId())) {
-                Long applyUser = nodeOrgResolver.resolveApplyUserId(task.getProcessInstanceId());
-                // 提交人不可解析（域无申请人列 / 查询异常）时不能静默放行——那样"提单人自批发票"
-                // 会零痕迹通过。这里 fail-closed：按发起人＝提交人这一最严口径拦截，
-                // 首节点豁免逻辑不变（见 doneTasks 的判定）。
-                if (applyUser == null || operator.equals(applyUser)) {
-                    long doneTasks = EngineTenantScope.historicTaskQuery(historyService)
-                            .processInstanceId(task.getProcessInstanceId()).finished().count();
-                    if (doneTasks > 0) {
-                        throw new BizException(ErrorCode.FORBIDDEN, applyUser == null
-                                ? "禁止审批自己提交的单据（该单据类型取不到提交人列，自审禁止按最严格规则拦截）"
-                                : "禁止审批自己提交的单据");
-                    }
-                }
-            }
+        if (isSelfAuditViolation(task, operator)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "禁止审批自己提交的单据");
         }
         // 同人连办拦截：对 sys_config.approve.deny_serial_same_handler 指定的流程链
         // （月结链 GL_MONTH_CLOSE，按角色铺设备办理人 + 禁 admin 参与）——禁止同一操作人在同一
@@ -4814,13 +4856,8 @@ public class WfEngineFacade {
         if (operable == null || !operable.contains(operator)) {
             throw new BizException(ErrorCode.FORBIDDEN, "你不是本节点的候选办理人，无权领取此任务");
         }
-        if (isDenySelfEnabled() && !nodeOrgResolver.isPoolTask(task)
-                && operator.equals(nodeOrgResolver.resolveApplyUserId(task.getProcessInstanceId()))) {
-            long doneTasks = EngineTenantScope.historicTaskQuery(historyService)
-                    .processInstanceId(task.getProcessInstanceId()).finished().count();
-            if (doneTasks > 0) {
-                throw new BizException(ErrorCode.FORBIDDEN, "禁止领取自己提交单据的审批节点（自审拦截）");
-            }
+        if (isSelfAuditViolation(task, operator)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "禁止领取自己提交单据的审批节点（自审拦截）");
         }
         try {
             requireTenantTask(taskId);
@@ -4962,14 +4999,9 @@ public class WfEngineFacade {
         if (String.valueOf(targetUserId).equals(task.getAssignee())) {
             throw new BizException(ErrorCode.PARAM_INVALID, "该任务已在目标用户名下，无需改派");
         }
-        if (isDenySelfEnabled() && !nodeOrgResolver.isPoolTask(task)
-                && targetUserId.equals(nodeOrgResolver.resolveApplyUserId(task.getProcessInstanceId()))) {
-            long doneTasks = EngineTenantScope.historicTaskQuery(historyService)
-                    .processInstanceId(task.getProcessInstanceId()).finished().count();
-            if (doneTasks > 0) {
-                throw new BizException(ErrorCode.PARAM_INVALID,
-                        "改派目标为该单据提交人，禁止自审；请选本节点其他可办理人");
-            }
+        if (isSelfAuditViolation(task, targetUserId)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "改派目标为该单据提交人，禁止自审；请选本节点其他可办理人");
         }
         Long previous = null;
         try {
@@ -5262,6 +5294,52 @@ public class WfEngineFacade {
             log.error("读取 approve.deny_self 异常，fail-closed 默认禁止自审: {}", ex.getMessage(), ex);
             return true;
         }
+    }
+
+    /**
+     * 自审判定（complete / claim / reassign 三处共用）。
+     *
+     * <p><b>自审主体 = 流程发起人 ∪ 单据提交人</b>，两者取并集而非只认其一：
+     * <ul>
+     *   <li>只认「单据提交人」（旧实现）会漏掉<b>内部岗代发起</b>这一类——
+     *       例如 {@code INVOICE_MATCH}（三单匹配作业）的发起人是操作匹配台的会计，
+     *       而 {@code bizId} 指向的付款批次申请人是领款人；会计在后续「例外复审」节点
+     *       再办一次时，{@code operator == applyUser} 不成立，守卫零痕迹放行。
+     *       而 SoD 体检按 {@code wf_instance.start_user_id == 办理人} 扫描，
+     *       会把它报成「发起人在已有完成节点后仍办理审批（非首节点自审）」——
+     *       两处口径必须一致，否则内控体检与运行守卫各说各话（G 册 D-G11-03 / P1）。</li>
+     *   <li>只认「流程发起人」（claim/reassign 旧实现）则漏掉「单据提交人不是发起人」
+     *       的代提单场景，同样会放过自审。</li>
+     * </ul>
+     *
+     * <p>首节点豁免不变：{@code doneTasks == 0} 时放行（提交即办结，语义上是"提交"不是"审批"）。
+     * POOL 作业池档不参与判定（作业不是审批，见 {@link #complete} 内注释）。
+     *
+     * @param task     待判定任务（取其流程实例）
+     * @param operator 本次动作的操作人
+     * @return true=构成自审，应拦截
+     */
+    private boolean isSelfAuditViolation(Task task, Long operator) {
+        if (task == null || operator == null || !isDenySelfEnabled()) {
+            return false;
+        }
+        if (nodeOrgResolver.isPoolTask(task)) {
+            return false;
+        }
+        WfInstance self = wfQueryService.instanceByProcInstId(task.getProcessInstanceId());
+        if (self == null) {
+            return false;
+        }
+        // resolveApplyUserId 解析不到时会回落到实例发起人，故 applyUser 通常非空；
+        // 仍按并集写，避免将来它改成返回 null 时静默变松。
+        Long applyUser = nodeOrgResolver.resolveApplyUserId(task.getProcessInstanceId());
+        boolean principal = operator.equals(self.getStartUserId())
+                || (applyUser != null && operator.equals(applyUser));
+        if (!principal) {
+            return false;
+        }
+        return EngineTenantScope.historicTaskQuery(historyService)
+                .processInstanceId(task.getProcessInstanceId()).finished().count() > 0;
     }
 
     /**

@@ -34,10 +34,17 @@ public class NotifyService {
     private final MessageService messageService;
     private final SysUserMapper userMapper;
     private final SysConfigMapper configMapper;
+    /** 外部渠道异步发件箱（企微/邮件/短信卸载；站内信仍同步必达） */
+    private final NotifyOutboxService outboxService;
 
     private final RestTemplate restTemplate = new RestTemplate();
 
-    /** 读取租户全局参数（sys_config notify.*），无则返回默认 */
+    /** 读取租户全局参数（sys_config notify.*），无则返回默认。
+     *  公开供 NotifyOutboxConsumerJob 复用以解析 SMTP host（与同步发送同源配置）。 */
+    public String readConfig(String key, String def) {
+        return getConfig(key, def);
+    }
+
     private String getConfig(String key, String def) {
         try {
             Long tenantId = TenantContext.getTenantId();
@@ -76,15 +83,41 @@ public class NotifyService {
      */
     public void notifyUser(Long userId, String msgType, String title, String content,
                            String bizType, Long bizId, String linkUrl) {
-        // 1) 站内信
+        // 1) 站内信：同步必达（待办列表/消息中心依赖它，不能异步）
+        String domain = bizType == null || bizType.isBlank() ? "APPROVAL" : bizType;
         try {
-            messageService.send(userId, msgType, title, content,
-                    bizType == null || bizType.isBlank() ? "APPROVAL" : bizType, bizId, linkUrl);
+            messageService.send(userId, msgType, title, content, domain, bizId, linkUrl);
         } catch (Exception e) {
             log.warn("站内信发送失败 userId={} title={}", userId, title, e);
         }
-        // 2) 企业微信 webhook（配置了 webhook 才启用）
+
+        // 2~4) 外部渠道（企微/邮件/短信）：异步开关开启时只入队，网络调用交给消费 job，
+        //      不拖累审批/发起主链；开关关闭时保持原同步行为（零回归回退路径）。
+        boolean async = outboxService.isAsyncEnabled();
         String wecom = getConfig("notify.wecom_webhook", "");
+        SysUser u = userMapper.selectById(userId);
+        String email = (u == null || u.getEmail() == null || u.getEmail().isBlank()) ? null : u.getEmail();
+        String phone = null;
+        if ("true".equalsIgnoreCase(getConfig("notify.sms.enabled", "false"))) {
+            phone = (u == null || u.getPhone() == null || u.getPhone().isBlank()) ? null : u.getPhone();
+        }
+
+        if (async) {
+            if (wecom != null && !wecom.isBlank()) {
+                outboxService.enqueue(NotifyOutboxService.CH_WECOM, wecom, userId, title, content, linkUrl, domain, bizId);
+            }
+            if (email != null) {
+                outboxService.enqueue(NotifyOutboxService.CH_MAIL, email, userId, title,
+                        content + (linkUrl == null ? "" : "\n" + linkUrl), linkUrl, domain, bizId);
+            }
+            if (phone != null) {
+                outboxService.enqueue(NotifyOutboxService.CH_SMS, phone, userId, title,
+                        title + "：" + content, linkUrl, domain, bizId);
+            }
+            return;
+        }
+
+        // —— 同步回退路径（notify.async.enabled=false）——
         if (wecom != null && !wecom.isBlank()) {
             try {
                 sendWecom(wecom, title + "\n" + content);
@@ -92,19 +125,11 @@ public class NotifyService {
                 log.warn("企微通知失败 title={}", title, e);
             }
         }
-        // 3) 邮件（用户有邮箱才发；当前为日志模拟，接入真实 SMTP 见类注释）
-        SysUser u = userMapper.selectById(userId);
-        if (u != null && u.getEmail() != null && !u.getEmail().isBlank()) {
-            String host = getConfig("notify.mail.host", "");
-            sendMail(u.getEmail(), title, content + (linkUrl == null ? "" : "\n" + linkUrl), host);
+        if (email != null) {
+            sendMail(email, title, content + (linkUrl == null ? "" : "\n" + linkUrl), getConfig("notify.mail.host", ""));
         }
-        // 4) 短信：sys_config notify.sms.enabled 开关（默认关，关闭时仅记日志）；
-        //    开启后按 notify.sms.provider 走服务商（log=日志模拟/aliyun/tencent），凭据 notify.sms.*
-        if ("true".equalsIgnoreCase(getConfig("notify.sms.enabled", "false"))) {
-            String phone = u != null ? u.getPhone() : null;
-            if (phone != null && !phone.isBlank()) {
-                sendSms(phone, title + "：" + content);
-            }
+        if (phone != null) {
+            sendSms(phone, title + "：" + content);
         }
     }
 

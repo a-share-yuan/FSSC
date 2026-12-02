@@ -164,6 +164,23 @@ fssc:
     max-skew-seconds: ${FSSC_LINKU_MAX_SKEW_SECONDS:300}
     # 单次查询/写入条数上限（防超大结果集拖垮内网）。
     max-page-size: ${FSSC_LINKU_MAX_PAGE_SIZE:500}
+  # 会计档案桥接通道（独立会计档案系统 → FSSC，/api/archive-bridge/**）
+  # 档案系统独立成进程后，需要回查凭证、取原始凭证电子件、发起归档/借阅/销毁流程、记审计、取编号。
+  # 这些能力全在 FSSC 侧，故以受控 HTTP 调用暴露，档案系统不复制任何业务数据。
+  # secret：必须与档案系统侧 archive.integration.secret（环境变量 ARCHIVE_BRIDGE_SECRET）完全一致；
+  #   留空时全部桥接端点以 401 拒绝（fail-closed），不会静默放过。
+  # 签名口径（比 LinkU 更严一档）：签名原文 = timestamp + "." + tenantId + "." + method + "." + path + "." + rawBody，
+  #   其中租户来自 X-Archive-Tenant 头、时间戳来自 X-Archive-Timestamp、签名放 X-Archive-Signature。
+  #   租户/方法/路径一并入签名，故请求头无法被篡改（改租户即验签失败），且同一签名不能挪到别的端点重放。
+  #   GET 查询的 rawBody 为空串；POST 写入的 rawBody 为请求体原文。
+  archive-bridge:
+    secret: ${FSSC_ARCHIVE_BRIDGE_SECRET:}
+    # 验签时间窗（秒）：|now - X-Archive-Timestamp| 超过即 400（防重放）。
+    max-skew-seconds: ${FSSC_ARCHIVE_BRIDGE_MAX_SKEW_SECONDS:300}
+    # 单次批量查询条数上限（防超大结果集拖垮内网）。
+    max-batch-size: ${FSSC_ARCHIVE_BRIDGE_MAX_BATCH_SIZE:500}
+    # 桥接调用的系统操作人 ID（档案侧未带 userId 时的兜底；0 表示不设置）。
+    system-user-id: ${FSSC_ARCHIVE_BRIDGE_SYSTEM_USER_ID:0}
   # BCP 出站通道（FSSC → BCP「BCP 异议审核」，走 BCP /api/open/linku/**）
   # 反向出站：FSSC 的 AP/AR 岗在本系统审核供应商/客户提起的行级异议，
   #   查待审清单 + 回写审核结论，均由 BcpOpenClient 以 HMAC 签名调用 BCP 门户。

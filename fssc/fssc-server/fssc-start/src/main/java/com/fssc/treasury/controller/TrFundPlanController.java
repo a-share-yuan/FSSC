@@ -5,6 +5,7 @@ import com.fssc.common.core.Result;
 import com.fssc.framework.log.OperLog;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import com.fssc.treasury.entity.TrFundPlan;
+import com.fssc.treasury.entity.TrFundPlanLine;
 import com.fssc.treasury.service.TrFundPlanService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * 资金计划管理（/api/tenant/treasury/fund-plan/**）
@@ -100,6 +102,22 @@ public class TrFundPlanController {
                                @RequestParam(required = false) BigDecimal incomeAdjust,
                                @RequestParam(required = false) BigDecimal outcomeAdjust) {
         service.adjust(id, incomeAdjust, outcomeAdjust);
+        return Result.success();
+    }
+
+    /** 明细行查询（含已归集实际数，前端按 金额-实际数 展示行级差异） */
+    @RequiresPerm("treasury:fundplan:list")
+    @GetMapping("/{id}/lines")
+    public Result<List<TrFundPlanLine>> lines(@PathVariable Long id) {
+        return Result.success(service.lines(id));
+    }
+
+    /** 明细行整表重存：总额派生＝行汇总；仅草稿/驳回态可改（执行后行上已有回写实际数） */
+    @RequiresPerm("treasury:fundplan:update")
+    @OperLog(module = "TREASURY", operType = "UPDATE", desc = "资金计划-明细行保存")
+    @PostMapping("/{id}/lines")
+    public Result<Void> saveLines(@PathVariable Long id, @RequestBody List<TrFundPlanLine> lines) {
+        service.saveLines(id, lines);
         return Result.success();
     }
 }

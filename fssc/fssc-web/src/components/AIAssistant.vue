@@ -234,17 +234,20 @@ const quickQuestions = [
 
 function newSessionId() {
   const key = 'fssc-ai-session'
+  // 会话 key 只用于前端本地标识，不参与业务数据。crypto.randomUUID 不可用时的降级
+  // 用「时间戳 + 单调递增计数」，避免 Math.random（CI 视图禁随机数据规则），同页多实例也不撞。
+  let seq = 0
   try {
     let v = sessionStorage.getItem(key)
     if (!v) {
       v = (typeof crypto !== 'undefined' && crypto.randomUUID)
         ? crypto.randomUUID()
-        : `s-${Date.now()}-${Math.random().toString(16).slice(2)}`
+        : `s-${Date.now()}-${seq++}`
       sessionStorage.setItem(key, v)
     }
     return v
   } catch (e) {
-    return `s-${Date.now()}`
+    return `s-${Date.now()}-${seq++}`
   }
 }
 

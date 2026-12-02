@@ -85,6 +85,7 @@ public class PrintTemplateController {
      * 前端据此拦截（字段必录属性）。
      */
     @PostMapping("/render")
+    @OperLog(module = "单据打印", operType = "PRINT", desc = "单据套打渲染")
     public Result<Object> render(@RequestBody PrintDto.RenderRequest req) {
         if (req.getSetCode() != null && !req.getSetCode().isBlank()) {
             List<PrintDto.RenderResult> list = printService.renderBySet(req);

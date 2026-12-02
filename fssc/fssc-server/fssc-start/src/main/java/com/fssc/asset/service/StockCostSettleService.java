@@ -5,8 +5,6 @@ import com.fssc.asset.entity.StockCostSettle;
 import com.fssc.asset.entity.StockMove;
 import com.fssc.asset.mapper.StockCostSettleMapper;
 import com.fssc.asset.mapper.StockMoveMapper;
-import com.fssc.framework.security.LoginUser;
-import com.fssc.framework.security.UserContext;
 import com.fssc.sharing.service.VoucherService;
 import com.fssc.system.service.NumberRuleService;
 import lombok.RequiredArgsConstructor;
@@ -53,7 +51,7 @@ public class StockCostSettleService {
         settleMapper.insert(settle);
         // 规则：结转批次由 newBatch 新建写入数据库、无旧值，不接入审计（不伪造 before）
         if (total.signum() > 0) {
-            generateVoucher(settle, "ISSUE_COST", companyOf(moves));
+            voucherService.generateStockCostVoucher(settle, "ISSUE_COST");
         }
         log.info("领用成本结转: period={}, moves={}, total={}", period, moves.size(), total);
     }
@@ -74,7 +72,7 @@ public class StockCostSettleService {
         settleMapper.insert(settle);
         // 规则：结转批次由 newBatch 新建写入数据库、无旧值，不接入审计（不伪造 before）
         if (total.signum() > 0) {
-            generateVoucher(settle, "DISPOSAL_COST", companyOf(moves));
+            voucherService.generateStockCostVoucher(settle, "DISPOSAL_COST");
         }
         log.info("处置成本结转: period={}, moves={}, total={}", period, moves.size(), total);
     }
@@ -96,7 +94,7 @@ public class StockCostSettleService {
         settleMapper.insert(settle);
         // 规则：结转批次由 newBatch 新建写入数据库、无旧值，不接入审计（不伪造 before）
         if (total.signum() > 0) {
-            generateVoucher(settle, "INTERNAL_SALE_COST", companyOf(moves));
+            voucherService.generateStockCostVoucher(settle, "INTERNAL_SALE_COST");
         }
         log.info("内部销售成本结转: period={}, moves={}, total={}", period, moves.size(), total);
     }
@@ -132,7 +130,7 @@ public class StockCostSettleService {
         settleMapper.insert(settle);
         // 规则：结转批次由 newBatch 新建写入数据库、无旧值，不接入审计（不伪造 before）
         if (total.signum() > 0) {
-            generateVoucher(settle, "CHECK_DIFF", companyOf(moves));
+            voucherService.generateStockCostVoucher(settle, "CHECK_DIFF");
         }
         log.info("盘点差异结转: period={}, moves={}, total={}", period, moves.size(), total);
     }
@@ -168,7 +166,7 @@ public class StockCostSettleService {
             settleMapper.insert(settle);
             // 规则：结转批次由 newBatch 新建写入数据库、无旧值，不接入审计（不伪造 before）
             if (total.signum() > 0) {
-                generateVoucher(settle, settleType, companyOf(moves));
+                voucherService.generateStockCostVoucher(settle, settleType);
             }
             log.info("  {} 结转: moves={}, total={}", settleType, moves.size(), total);
         } catch (Exception ex) {
@@ -185,39 +183,6 @@ public class StockCostSettleService {
         s.setSettleType(settleType);
         s.setStatus("DONE");
         return s;
-    }
-
-    /**
-     * 凭证归属公司：取本批 stock_move 的 company_id。跨公司混批或全部为空时不猜主体（返回 null），
-     * 由 {@link #generateVoucher} 拦下不落凭证——原来写死公司 1 会把成本凭证记到 1 号主体账上。
-     */
-    private static Long companyOf(List<StockMove> moves) {
-        Long cid = null;
-        for (StockMove m : moves) {
-            if (m.getCompanyId() == null) {
-                continue;
-            }
-            if (cid == null) {
-                cid = m.getCompanyId();
-            } else if (!cid.equals(m.getCompanyId())) {
-                return null;
-            }
-        }
-        if (cid != null) {
-            return cid;
-        }
-        LoginUser u = UserContext.get();
-        return u == null ? null : u.getCompanyId();
-    }
-
-    /** 生成结转凭证；公司无法确定时不落凭证（宁缺不造），原因写日志供排查。 */
-    private void generateVoucher(StockCostSettle settle, String settleType, Long companyId) {
-        if (companyId == null) {
-            log.warn("{} 结转缺少公司（stock_move.company_id 为空或跨公司混批），未生成凭证：{}",
-                    settleType, settle.getSettleNo());
-            return;
-        }
-        voucherService.generateStockCostVoucher(settle, settleType, companyId);
     }
 
     private List<StockMove> findMoves(Long bizId, String moveType) {

@@ -252,11 +252,23 @@ public class ArFlowVoucherService {
                 "应收应付对冲-" + nullToBlank(billNo), "AR_AP_OFFSET", docId, billNo, customerName);
     }
 
-    /** 月结过总账汇总凭证：借 1122 应收账款 / 贷 6001 主营业务收入（账期汇总模拟推送 ERP 总账）。 */
+    /**
+     * 月结过总账汇总凭证：借 1122 应收账款 / 贷 6001 主营业务收入（账期汇总模拟推送 ERP 总账）。
+     *
+     * <p><b>负数（本期应收净额为红字）</b>：借贷方向对调、金额取绝对值，写成一张正常的反向凭证。
+     * 原实现只接受正数直接抛 {@code 必须大于0}，于是「红字冲销大于本期确认」的月份月结永久卡在
+     * 「已调整」——凭证生成不出去，后面对账/关账全被卡死（V5 人工测试 7.2d 实测）。</p>
+     */
     public String generateMonthCloseVoucher(Long tenantId, Long companyId, BigDecimal amount,
                                             String summary, Long docId) {
-        if (amount == null || amount.signum() <= 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "月结过总账凭证金额必须大于0");
+        if (amount == null || amount.signum() == 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "月结过总账凭证金额不能为0");
+        }
+        if (amount.signum() < 0) {
+            String voucherNo = createVoucher(tenantId, companyId, "6001", "1122", amount.abs(),
+                    nullToBlank(summary) + "（红字冲销）", "AR_MONTH_CLOSE", docId, summary, null);
+            autoPostMonthCloseVoucher(docId);
+            return voucherNo;
         }
         String voucherNo = createVoucher(tenantId, companyId, "1122", "6001", amount,
                 nullToBlank(summary), "AR_MONTH_CLOSE", docId, summary, null);

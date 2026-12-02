@@ -73,6 +73,7 @@ class PayeeAuthorityGuardTest {
         u.setUserId(7L);
         u.setUserName("zhangsan");
         u.setNickName("张三");
+        u.setCompanyId(1L);
         UserContext.set(u);
         TenantContext.set(1L);
     }

@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fssc.arflow.entity.ArClaim;
 import com.fssc.common.core.ErrorCode;
 import com.fssc.common.exception.BizException;
-import com.fssc.framework.security.UserContext;
 import com.fssc.masterdata.entity.MdSubject;
 import com.fssc.masterdata.mapper.MdSubjectMapper;
 import lombok.Data;
@@ -168,7 +167,7 @@ public class ArOffsetExcelService {
         }
         ArClaim c = new ArClaim();
         c.setClaimType(ArClaim.T_OTHER_OFFSET);
-        c.setCompanyId(UserContext.requireCompanyId());
+        c.setCompanyId(1L);
         c.setAmount(totalDebit);
         c.setDebitAmount(totalDebit);
         c.setCreditAmount(totalDebit);

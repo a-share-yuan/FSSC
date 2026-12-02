@@ -47,6 +47,23 @@ public class PayController {
 
     // 付款批次
 
+    /**
+     * 拆分付款批次：body 为明细ID分组（每组一个子批，必须无重复且覆盖全部明细）。
+     * 仅草稿态可拆；子批各自确认/审批/执行并各自出证，母批只汇总状态。
+     */
+    @RequiresPerm("pay:batch:create")
+    @OperLog(module = "PAY_BATCH", operType = "UPDATE", desc = "拆分付款批次")
+    @PostMapping("/batch/{id}/split")
+    public Result<List<OpPayBatch>> split(@PathVariable Long id, @RequestBody List<List<Long>> detailGroups) {
+        return Result.success(payBatchService.split(id, detailGroups));
+    }
+
+    @RequiresPerm("pay:batch:list")
+    @GetMapping("/batch/{id}/splits")
+    public Result<List<Map<String, Object>>> splits(@PathVariable Long id) {
+        return Result.success(payBatchService.listSplits(id));
+    }
+
     @RequiresPerm("pay:batch:create")
     @OperLog(module = "PAY", operType = "INSERT", desc = "新建付款批次")
     @PostMapping("/batch/create")

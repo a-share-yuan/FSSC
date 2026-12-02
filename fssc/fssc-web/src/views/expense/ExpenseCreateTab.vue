@@ -625,7 +625,6 @@ async function submit() {
   } catch (e) { ElMessage.error(e.message) }
 }
 function resetForm() {
-  // 归属公司/部门取登录人，不再硬编码 1（否则 33 公司的人提单挂到公司 1，直属主管看不到）
   form.bill = { billType: 'CLAIM', billSubType: '', title: '', companyId: store.user?.companyId || null, deptId: store.user?.deptId || null, applyDate: todayLocal(), currencyCode: 'CNY', payeeName: '', remark: '' }
   form.lines = [newLine()]
   form.travels = []

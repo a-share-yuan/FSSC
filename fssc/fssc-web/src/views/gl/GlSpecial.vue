@@ -231,20 +231,85 @@
               <span v-else style="color:#c0c4cc">—</span>
             </template>
           </el-table-column>
+          <!-- 预提/待摊核销状态：下推报销提交后按实际报销额释放预提占用，
+               「未核销」与「无本单证」靠 writeOffStatus 区分（null＝不涉核销）。 -->
+          <el-table-column label="核销状态" width="105" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.writeOffStatus === 'WRITTEN'" type="success" size="small">已核销</el-tag>
+              <el-tag v-else-if="row.writeOffStatus === 'PARTIAL'" type="warning" size="small">部分核销</el-tag>
+              <el-tag v-else-if="row.writeOffStatus === 'UNWRITTEN'" type="info" size="small">未核销</el-tag>
+              <span v-else style="color:#c0c4cc">—</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="voucherNo" :label="$t('gl.special.colVoucherNo')" min-width="140" show-overflow-tooltip  sortable>
             <template #default="{ row }">{{ row.voucherNo || '—' }}</template>
           </el-table-column>
           <!-- 后端 GlJournalController POST /{id}/reverse（红字反向凭证/草稿作废，带守卫）原在 UI 无入口，
-               本列补齐；仅 POSTED 行可冲销（服务端亦只放行 POSTED→REVERSED，原因必填记录）。 -->
-          <el-table-column :label="$t('common.operation')" width="90" fixed="right">
+               本列补齐；仅 POSTED 行可冲销（服务端亦只放行 POSTED→REVERSED，原因必填记录）。
+               预提/待摊行另有「下推报销」：生成报销草稿，提交后按实际报销额释放预提占用。 -->
+          <el-table-column :label="$t('common.operation')" width="185" fixed="right">
             <template #default="{ row }">
               <el-button v-if="row.status === 'POSTED'" link size="small" type="warning" @click="doJournalReverse(row)">{{ $t('gl.special.btnReverse') }}</el-button>
-              <span v-else style="color:#c0c4cc">—</span>
+              <el-button v-if="canPushClaim(row)" link size="small" type="success" @click="doPushClaim(row)">下推报销</el-button>
+              <el-button v-if="row.writeOffStatus" link size="small" type="primary" @click="openWriteoffs(row)">核销台账</el-button>
+              <span v-if="row.status !== 'POSTED' && !row.writeOffStatus" style="color:#c0c4cc">—</span>
             </template>
           </el-table-column>
         </el-table>
         <TablePager :pager="pagerJournal" @change="loadJournal" />
       </el-tab-pane>
+
+      <!-- 预提/待摊下推报销：选费用项与标题，生成报销草稿（提交后释放预提占用） -->
+      <el-dialog v-model="pushVisible" title="下推报销" width="520px" append-to-body>
+        <el-form label-width="110px">
+          <el-form-item label="预提单">
+            <span>{{ pushRow?.entryNo }}（{{ typeName(pushRow?.entryType) }}，金额 {{ fmt(pushRow?.amount) }}）</span>
+          </el-form-item>
+          <el-form-item label="未核销余额">
+            <b>{{ fmt(pushRemain) }}</b>
+          </el-form-item>
+          <el-form-item label="报销费用项" required>
+            <el-select v-model="pushForm.itemId" filterable placeholder="选择费用项" style="width:100%">
+              <el-option v-for="it in expenseItems" :key="it.id" :label="it.name" :value="it.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="报销单标题">
+            <el-input v-model="pushForm.title" maxlength="200" placeholder="留空按「预提下推报销-单号」自动生成" />
+          </el-form-item>
+        </el-form>
+        <div style="color:#909399;font-size:12px">下推只生成报销草稿；草稿提交时按实际报销额释放对应预提占用，作废草稿则撤销本次下推。</div>
+        <template #footer>
+          <el-button @click="pushVisible = false">取消</el-button>
+          <el-button type="primary" :loading="pushing" @click="confirmPush">生成报销草稿</el-button>
+        </template>
+      </el-dialog>
+
+      <!-- 核销台账：预提单的下推记录与报销单状态 -->
+      <el-dialog v-model="woVisible" title="预提核销台账" width="720px" append-to-body>
+        <el-descriptions v-if="woData.entry" :column="2" border size="small">
+          <el-descriptions-item label="预提单号">{{ woData.entry.entryNo }}</el-descriptions-item>
+          <el-descriptions-item label="类型">{{ typeName(woData.entry.entryType) }}</el-descriptions-item>
+          <el-descriptions-item label="预提金额">{{ fmt(woData.entry.amount) }}</el-descriptions-item>
+          <el-descriptions-item label="累计核销">{{ fmt(woData.entry.writeOffAmount) }}</el-descriptions-item>
+        </el-descriptions>
+        <el-table :data="woData.writeoffs || []" size="small" border style="margin-top:10px" empty-text="暂无下推记录">
+          <el-table-column prop="claimBillNo" label="报销单号" width="170" />
+          <el-table-column label="核销金额" width="120" align="right">
+            <template #default="{ row }">{{ fmt(row.writeoffAmount) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="110" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.status === 'RELEASED'" type="success" size="small">已释放占用</el-tag>
+              <el-tag v-else-if="row.status === 'PENDING'" type="warning" size="small">待提交</el-tag>
+              <el-tag v-else type="info" size="small">已撤销</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="报销单状态" width="110" align="center">
+            <template #default="{ row }">{{ row.claimStatus || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="createTime" label="下推时间" min-width="150" />
+        </el-table>
+      </el-dialog>
 
       <!-- 月结 -->
       <el-tab-pane :label="$t('gl.special.btnMonthCloseShort')" name="monthclose">
@@ -519,7 +584,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { readBillDeepLink } from '../../utils/bizEntry'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { glexApi, glApi, orgApi, mdApi, masterApi, periodApi, store } from '../../api'
+import { glexApi, glApi, orgApi, mdApi, masterApi, periodApi } from '../../api'
 // 月结检查校验三端点与计提落账挂接核查端点未收进 api.js（该文件为多页共享面，暂不改动），
 // 走本仓库既有的复用路径——request.js 再导出的同一个 http 实例（baseURL /api、鉴权头、响应解包与 api.js 完全一致），
 // TaxDiffTab/ArchiveBoard/CorpPay 等页即用此法。
@@ -929,6 +994,13 @@ async function doJournal() {
         deptId: journalNeedsBudget.value ? journalForm.value.deptId : undefined,
         overrunReason: journalNeedsBudget.value ? (journalForm.value.overrunReason || undefined) : undefined,
       })
+    // 空返回也必须给提示：原实现直接读 e.budgetOccupyStatus，返回体缺失时抛错被外层吞掉，
+    // 表现为「确认后无任何提示、列表 0 条」（D-G6-02）
+    if (!e || e.id == null) {
+      ElMessage.warning('记账接口未返回单据，请检查期间是否已关账、借贷科目是否可选后重试')
+      loadJournal()
+      return
+    }
     ElMessage.success(t('gl.special.ctxPosted', { kind: typeName(e.entryType), amount: fmt(e.amount) }))
     // 未匹配到预算行时如实提示，不假装已占额度（后端同时落 budget_occupy_status=NONE）
     if (e.budgetOccupyStatus === 'DISABLED') {
@@ -939,7 +1011,9 @@ async function doJournal() {
       ElMessage.info('已按「申请占用」扣减预算额度，冲销时自动冲回')
     }
     loadJournal()
-  } catch (e) { ElMessage.error(e.message) }
+  } catch (e) {
+    ElMessage.error((e && e.message) ? e.message : '记账失败：服务端无有效返回，请查看浏览器控制台或联系管理员')
+  }
 }
 
 /**
@@ -970,6 +1044,66 @@ async function doJournalReverse(row) {
     loadJournal()
   } catch (e) { ElMessage.error(e.message) }
 }
+
+/**
+ * 预提/待摊下推报销（Q2 代判＝下推核销）：按未核销余额生成报销草稿并登记核销台账。
+ * 只对 ACCRUAL/DEFER 且已记账（POSTED）且未核销完的行开放；真正的预算释放发生在这张
+ * 报销草稿「提交」的那一刻（ExpenseBillService#submit → GlAccrualWriteOffService#releaseForClaim）。
+ */
+const pushVisible = ref(false)
+const pushing = ref(false)
+const pushRow = ref(null)
+const pushForm = ref({ itemId: null, title: '' })
+const pushRemain = computed(() => {
+  const r = pushRow.value
+  if (!r) return 0
+  const amt = Number(r.amount || 0)
+  const wo = Number(r.writeOffAmount || 0)
+  return +(amt - wo).toFixed(2)
+})
+
+function canPushClaim(row) {
+  return ['ACCRUAL', 'DEFER'].includes(row?.entryType)
+    && row?.status === 'POSTED'
+    && row?.writeOffStatus !== 'WRITTEN'
+    && pushRemainOf(row) > 0
+}
+function pushRemainOf(row) {
+  return +(Number(row?.amount || 0) - Number(row?.writeOffAmount || 0)).toFixed(2)
+}
+
+async function doPushClaim(row) {
+  if (!canPushClaim(row)) return
+  pushRow.value = row
+  pushForm.value = {
+    itemId: row.expenseItemId || null,
+    title: '',
+  }
+  await ensureExpenseItems()
+  pushVisible.value = true
+}
+
+async function confirmPush() {
+  if (!pushForm.value.itemId) { ElMessage.warning('请选择报销费用项'); return }
+  pushing.value = true
+  try {
+    const r = await glexApi.journalPushClaim(pushRow.value.id, pushForm.value.itemId,
+      pushForm.value.title ? pushForm.value.title.trim() : undefined)
+    ElMessage.success(`已生成报销草稿 ${r.billNo}（${fmt(r.amount)}），提交后释放对应预提占用`)
+    pushVisible.value = false
+    loadJournal()
+  } catch (e) { ElMessage.error(e.message) } finally { pushing.value = false }
+}
+
+const woVisible = ref(false)
+const woData = ref({})
+async function openWriteoffs(row) {
+  try {
+    woData.value = await glexApi.journalWriteoffs(row.id)
+    woVisible.value = true
+  } catch (e) { ElMessage.error(e.message) }
+}
+
 async function doMonthClose() {
   const period = periodOrWarn(mcForm.value.period)
   if (!period) return
@@ -1034,9 +1168,8 @@ const ccQuery = computed(() => {
 })
 const checkPeriodLabel = computed(() => (ccQuery.value ? ccQuery.value.period : t('gl.special.noPeriod')))
 const mcCompLabel = computed(() => {
-  // 未选公司时显示“本公司”，不再默认拿公司 1 的名称冒充
-  const id = mcForm.value.companyId || store.user?.companyId
-  const c = id ? companies.value.find((x) => String(x.id) === String(id)) : null
+  const id = mcForm.value.companyId || 1
+  const c = companies.value.find((x) => String(x.id) === String(id))
   return c ? c.name : t('gl.special.ownCompany')
 })
 function isCcDone(row) { return String(row?.status || '').toUpperCase() === 'DONE' }

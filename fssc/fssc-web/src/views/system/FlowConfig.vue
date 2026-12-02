@@ -71,6 +71,7 @@
                       <el-dropdown-item v-if="canModelUpdate" command="inflight">{{ $t('system.flow.btnInflightImpact') }}</el-dropdown-item>
                       <el-dropdown-item v-if="canModelUpdate" command="exportRepo">{{ $t('system.flow.btnExportRepo') }}</el-dropdown-item>
                       <el-dropdown-item v-if="canModelUpdate" command="export">{{ $t('system.flow.btnExport') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="canModelUpdate" command="copy">复制</el-dropdown-item>
                       <el-dropdown-item v-if="canModelDelete" command="delete" divided>{{ $t('system.common.btnDelete') }}</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -929,7 +930,7 @@ const detailTab = ref('info')
 const saving = ref(false)
 
 // 权限门控
-// 本页是「六页签聚合页」，但菜单 104「流程设置」只挂了一个码 wf:model:list，
+// 本页是「六页签聚合页」，但菜单 104「流程设置」只挂了一个门禁码 wf:model:list，
 // 而各页签分别打不同接口、要不同权限码。原先 selectModel() 会并行拉取
 // 节点/绑定/实例/委托四份数据，导致仅有 wf:model:list 的角色（如普通员工
 // COMMON_EMP）一进页就连报「缺少权限：wf:node:list / wf:instance:list」——
@@ -1585,7 +1586,7 @@ function simTagType(type) {
   return { task: 'primary', gateway: 'warning', join: 'info', end: 'success', error: 'danger' }[type] || 'info'
 }
 function simTypeLabel(type) {
-  // 静态键映射：i18n 禁止动态拼接 key
+  // 静态键映射：i18n 门禁禁止动态拼接 key
   // （拼接会让残留扫描/悬空引用校验/回退全部失效）。
   const key = {
     task: 'system.flow.simTypeTask',
@@ -1698,7 +1699,31 @@ function onModelCommand(cmd) {
   if (cmd === 'inflight') openInFlight()
   else if (cmd === 'exportRepo') exportRepo()
   else if (cmd === 'export') exportModel()
+  else if (cmd === 'copy') copyModel()
   else if (cmd === 'delete') deleteModel()
+}
+
+/** 一键复制：克隆模型＋节点配置＋路由配置；副本为草稿、路由默认停用，须人工发布/启用 */
+async function copyModel() {
+  const src = selectedModel.value
+  if (!src) return
+  let key
+  try {
+    ({ value: key } = await ElMessageBox.prompt('请输入副本的模型编码（字母开头，可含数字、下划线、短横线）', '复制流程模型', {
+      inputValue: src.modelKey + '_COPY',
+      inputPattern: /^[A-Za-z][A-Za-z0-9_-]{1,49}$/,
+      inputErrorMessage: '编码须以字母开头，仅含字母、数字、下划线或短横线，长度 2-50',
+      confirmButtonText: t('common.confirm'),
+      cancelButtonText: t('common.cancel'),
+      closeOnClickModal: false,
+    }))
+  } catch { return }
+  if (!key) return
+  try {
+    const r = await designerApi.copy({ id: src.id, modelKey: key })
+    ElMessage.success(`已复制为「${r.modelName}」（${r.modelKey}），含 ${r.nodeCount ?? 0} 个节点配置、${r.routeCount ?? 0} 条路由。副本为草稿须发布后生效，路由默认停用请按需启用`)
+    await loadModels()
+  } catch (e) { ElMessage.error(e.message) }
 }
 
 async function exportRepo() {

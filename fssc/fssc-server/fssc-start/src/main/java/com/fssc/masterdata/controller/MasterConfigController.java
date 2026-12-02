@@ -9,10 +9,12 @@ import com.fssc.common.core.PageQuery;
 import com.fssc.common.core.PageResult;
 import com.fssc.common.core.Result;
 import com.fssc.common.entity.TenantAuditBase;
+import com.fssc.common.exception.BizException;
 import com.fssc.framework.log.OperLog;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import com.fssc.masterdata.mapper.*;
 import com.fssc.masterdata.entity.MdFormConfig;
+import com.fssc.masterdata.entity.MdFormConfigVersion;
 import com.fssc.masterdata.entity.MdLoanLimit;
 import com.fssc.masterdata.entity.MdLoanInitial;
 import com.fssc.masterdata.entity.MdOrgType;
@@ -33,6 +35,7 @@ import com.fssc.masterdata.entity.MdVehicle;
 import com.fssc.masterdata.entity.MdCip;
 import com.fssc.masterdata.entity.MdCipCost;
 import com.fssc.masterdata.dto.MdCipTransferRequest;
+import com.fssc.masterdata.service.FormConfigService;
 import com.fssc.masterdata.service.MdCipService;
 import com.fssc.masterdata.entity.MdBudgetType;
 import lombok.RequiredArgsConstructor;
@@ -80,6 +83,7 @@ public class MasterConfigController {
     private final MdCipCostMapper mdcipcostMapper;
     private final MdCipService mdcipService;
     private final MdBudgetTypeMapper mdbudgettypeMapper;
+    private final FormConfigService formConfigService;
 
 
     // 表单详情配置
@@ -100,16 +104,31 @@ public class MasterConfigController {
     @OperLog(module = "MD_CONFIG", operType = "INSERT", desc = "新增表单详情配置")
     @PostMapping("/form/create")
     public Result<Long> formconfigCreate(@RequestBody MdFormConfig entity) {
-        mdformconfigMapper.insert(entity);
-        return Result.success(entity.getId());
+        // 保存即发布：统一走 FormConfigService.publish，启用态追加版本快照（OPT-18）
+        return Result.success(formConfigService.publish(entity));
     }
 
     @RequiresPerm("md:form:update")
     @OperLog(module = "MD_CONFIG", operType = "UPDATE", desc = "更新表单详情配置")
     @PostMapping("/form/update")
     public Result<Void> formconfigUpdate(@RequestBody MdFormConfig entity) {
-        mdformconfigMapper.updateById(entity);
+        formConfigService.publish(entity);
         return Result.success();
+    }
+
+    /** 历史发布版本（OPT-18：配置页历史查看） */
+    @RequiresPerm("md:form:list")
+    @GetMapping("/form/{id}/versions")
+    public Result<PageResult<MdFormConfigVersion>> formconfigVersions(@PathVariable Long id, PageQuery q) {
+        return Result.success(formConfigService.versions(id, q));
+    }
+
+    /** 回滚＝以旧版内容重新发布，与新增/修改同一生效点，历史只追加 */
+    @RequiresPerm("md:form:update")
+    @OperLog(module = "MD_CONFIG", operType = "UPDATE", desc = "回滚表单配置到历史版本")
+    @PostMapping("/form/{id}/rollback/{versionId}")
+    public Result<Integer> formconfigRollback(@PathVariable Long id, @PathVariable Long versionId) {
+        return Result.success(formConfigService.rollback(id, versionId));
     }
 
     @RequiresPerm("md:form:delete")
@@ -511,10 +530,38 @@ public class MasterConfigController {
         Page<MdBank> p = mdbankMapper.selectPage(Page.of(q.getPageNum(), q.getPageSize()), w);
         return Result.success(PageResult.of(p.getRecords(), p.getTotal(), q.getPageNum(), q.getPageSize()));
     }
+
+    /**
+     * 启用中的金融机构选项（登录即可读，同 itemBudgetMap/options 先例）：
+     * 收款账户/付款选银行处带出联行号依赖此数据，普通员工无 md:fininst:list 码，
+     * 不能让他们走需权限的 page；维护仍走下方 page/create/update。
+     */
+    @GetMapping("/bank/options")
+    public Result<List<MdBank>> bankOptions() {
+        return Result.success(mdbankMapper.selectList(new LambdaQueryWrapper<MdBank>()
+                .eq(MdBank::getStatus, "NORMAL")
+                .orderByAsc(MdBank::getBankCode)));
+    }
+
+    /** 联行号选填、填则必须 12 位数字（与 md_payee/md_bank_account 同一规则）；空值归一为 null */
+    private void normalizeCnaps(MdBank e) {
+        String cnaps = e.getCnapsCode();
+        if (cnaps == null || cnaps.isBlank()) {
+            e.setCnapsCode(null);
+            return;
+        }
+        cnaps = cnaps.trim();
+        if (!cnaps.matches("\\d{12}")) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "联行号应为 12 位数字");
+        }
+        e.setCnapsCode(cnaps);
+    }
+
     @RequiresPerm("md:fininst:create")
     @OperLog(module = "MD_CONFIG", operType = "INSERT", desc = "新增金融机构")
     @PostMapping("/bank/create")
     public Result<Long> bankCreate(@RequestBody MdBank e) {
+        normalizeCnaps(e);
         if (codeTaken(mdbankMapper, MdBank::getBankCode, e.getBankCode(), null)) return duplicateCode();
         mdbankMapper.insert(e);
         return Result.success(e.getId());
@@ -523,6 +570,11 @@ public class MasterConfigController {
     @OperLog(module = "MD_CONFIG", operType = "UPDATE", desc = "更新金融机构")
     @PostMapping("/bank/update")
     public Result<Void> bankUpdate(@RequestBody MdBank e) {
+        normalizeCnaps(e);
+        // updateById 跳过 null 字段：联行号清空时以空串落库，否则"删掉联行号"保存后仍是旧值（同 PayeeService）
+        if (e.getCnapsCode() == null) {
+            e.setCnapsCode("");
+        }
         if (codeTaken(mdbankMapper, MdBank::getBankCode, e.getBankCode(), e.getId())) return duplicateCode();
         mdbankMapper.updateById(e);
         return Result.success();

@@ -67,6 +67,9 @@ public class SupplierReconController {
 
     private final LinkuSyncLogMapper linkuSyncLogMapper;
 
+    /** 商超权威金额回传（供内部角色手工重推失败单据）。 */
+    private final com.fssc.linku.market.SettlementAmountPushService settlementAmountPushService;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** LinkU 回调共享密钥；为空时拒绝所有回调（与 BCP fail-fast 对齐） */
@@ -117,6 +120,18 @@ public class SupplierReconController {
     @GetMapping("/{id}/summary")
     public Result<Map<String, Object>> summary(@PathVariable("id") Long id) {
         return Result.success(reconService.getSummary(id));
+    }
+
+    /**
+     * 手工重推商超权威金额（失败重试入口）。
+     *
+     * <p>只在已绑定且对账单 {@code CONFIRMED} 时真正发送；未绑定/未确认会返回
+     * {@code pushResult=SKIPPED} 并说明原因。重推幂等：商超侧对「同来源同金额」返回既存结果。</p>
+     */
+    @RequiresPerm("pay:recon:list")
+    @PostMapping("/{id}/linku-push")
+    public Result<Map<String, Object>> retryLinkuPush(@PathVariable("id") Long id) {
+        return Result.success(settlementAmountPushService.push(id));
     }
 
     // 逐笔明细与勾对

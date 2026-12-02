@@ -329,9 +329,15 @@ function handleTrailView(row) {
   })
 }
 
+// 单页模式（路由传入 activeTab）只请求可见页签：另一页签的调用会替只持有一侧权限的用户打出红字无权限提示
 onMounted(() => {
-  loadReconcile()
-  loadTrail()
+  if (!isSingle.value) {
+    loadReconcile()
+    loadTrail()
+    return
+  }
+  if (activeTab.value === 'trail') loadTrail()
+  else loadReconcile()
 })
 </script>
 

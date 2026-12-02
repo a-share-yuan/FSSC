@@ -79,6 +79,8 @@ public class GlBizAction implements WfBizAction {
     private final AuditTrailService auditTrailService;
     /** 月结「末节点通过才关账」的回写落点（业务判定全在 GlMonthCloseService，本类只做路由） */
     private final GlMonthCloseService glMonthCloseService;
+    /** 内部往来申请：内部审批通过后转「待对方确认」，确认后才成为期末抵消来源 */
+    private final com.fssc.glex.service.GlInterApplyService glInterApplyService;
     /** 薪酬计提占用／发放转已用／驳回释放的预算侧入口 */
     private final BudgetService budgetService;
 
@@ -88,7 +90,7 @@ public class GlBizAction implements WfBizAction {
                 // 总账记账族（GL_CHECK_DIFF=盘点差异结转档）
                 "GL_ACCRUAL", "GL_DEFER", "GL_MANUAL_VOUCHER", "GL_OTHER_RECEIPT", "GL_CHECK_DIFF",
                 // 税金族 / 薪酬族 / 内部往来抵消 / 税务退税
-                "GL_TAX_PROV", "GL_TAX_PAY", "GL_SALARY_PROV", "GL_SALARY_PAY", "GL_OFFSET",
+                "GL_TAX_PROV", "GL_TAX_PAY", "GL_SALARY_PROV", "GL_SALARY_PAY", "GL_OFFSET", "GL_INTER_APPLY",
                 "GL_TAX_REFUND",
                 // 其余总账业务（收尾确认闭环）
                 "GL_MERGE", "GL_MONTH_CLOSE", "GL_SHARED_MASTER", "GL_FX_REVAL",
@@ -116,6 +118,10 @@ public class GlBizAction implements WfBizAction {
         }
         if ("GL_OFFSET".equals(bizType)) {
             handleOffset(event, approved);
+            return;
+        }
+        if ("GL_INTER_APPLY".equals(bizType)) {
+            glInterApplyService.handleApproval(id, approved, event.withdrawn(), event.getComment());
             return;
         }
         if ("GL_TAX_REFUND".equals(bizType)) {
@@ -235,8 +241,8 @@ public class GlBizAction implements WfBizAction {
      * 该文件属 tax 计提 job（他人独占面），本收尾不动它的置位语句，只把「状态置位」与「制证」解耦，
      * 在末节点回写钩子上做实最终状态：
      * <ul>
-     *   <li>计提链通过且出证成功 → POSTED ＋ 用凭证对象上的真号（JZ…）替换预造号（两轨号并存问题在此消解）；</li>
-     *   <li>计提链通过但出证失败 → 退回 APPROVED（已审批·未入账），不冒充 POSTED；</li>
+     *   <li>计提链通过且出证成功并<b>已过账</b> → POSTED ＋ 用凭证对象上的真号（JZ…）替换预造号（两轨号并存问题在此消解）；</li>
+     *   <li>计提链通过但出证失败／凭证仍为 DRAFT → 退回 APPROVED（已审批·未入账），不冒充 POSTED；</li>
      *   <li>计提链驳回/撤回 → REJECTED（原逻辑保留，撤回与驳回在日志与审计里分开表述）；</li>
      *   <li>缴纳链通过 → PAID（已缴纳）并出缴纳凭证，计提凭证号列不动；缴纳链驳回/撤回 → 回退计提链办结态
      *       （按计提凭证是否存在取 POSTED／APPROVED），已入账的计提不因缴款被驳而被抹成 REJECTED。</li>
@@ -301,16 +307,20 @@ public class GlBizAction implements WfBizAction {
                     e.getProvisionNo(), payVoucherNo, e.getVoucherNo());
             return;
         }
-        // 计提链：办结才入账；出证失败＝没记成账，停在 APPROVED
+        // 计提链：办结才入账；出证失败或凭证仍为 DRAFT＝还没记成账，停在 APPROVED。
+        // 「已记账」必须是凭证已过账的事实（status=POSTED），不能只凭"凭证对象存在"就置 POSTED：
+        // 否则清单显示已记账、凭证台账仍是 DRAFT，月结预检又按 3 张未过账凭证拒绝关账（D-G14-02）。
         GlTaxProvision upd = new GlTaxProvision();
         upd.setId(id);
-        upd.setStatus(voucherId == null ? "APPROVED" : "POSTED");
+        boolean voucherPosted = false;
         if (voucherId != null) {
             OpVoucher v = voucherService.readVoucherCommitted(voucherId);
             if (v != null && v.getVoucherNo() != null && !v.getVoucherNo().isBlank()) {
                 upd.setVoucherNo(v.getVoucherNo());
             }
+            voucherPosted = v != null && "POSTED".equalsIgnoreCase(String.valueOf(v.getStatus()));
         }
+        upd.setStatus(voucherPosted ? "POSTED" : "APPROVED");
         glTaxProvisionMapper.updateById(upd);
         recordTaxAudit(event, id, e.getProvisionNo(), prev, upd.getStatus(), true);
         log.info("税金计提 {}（{}）审批通过 → {}{}", e.getProvisionNo(), event.getBizType(), upd.getStatus(),

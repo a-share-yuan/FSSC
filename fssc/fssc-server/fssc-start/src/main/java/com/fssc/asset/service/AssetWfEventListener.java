@@ -330,7 +330,10 @@ public class AssetWfEventListener implements WfBizAction {
                 } catch (Exception vex) {
                     log.error("资产 {} 新增凭证生成失败（不影响状态收尾）: {}", assetId, vex.getMessage(), vex);
                 }
-                if (!"INIT".equals(asset.getStatus())) {
+                // 建档即置 APPROVING（MdAssetService.create 的事实态），收尾必须同时接受
+                // INIT（历史卡片）与 APPROVING（现行卡片）——只认 INIT 会让每张新增卡片
+                // 在审批全部办结后永久停在 APPROVING，直到折旧批通过才被顺带改写（D-G5-08）。
+                if (!"INIT".equals(asset.getStatus()) && !"APPROVING".equals(asset.getStatus())) {
                     log.info("资产 {} 状态已是 {}，跳过新增收尾（幂等）", assetId, asset.getStatus());
                     return;
                 }

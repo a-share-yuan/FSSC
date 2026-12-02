@@ -1,10 +1,14 @@
 package com.fssc.l1;
 
+import com.fssc.common.exception.BizException;
+import com.fssc.expense.entity.ExpBill;
+import com.fssc.expense.mapper.ExpBillMapper;
 import com.fssc.sharing.entity.OpVoucher;
 import com.fssc.sharing.entity.OpVoucherLine;
 import com.fssc.sharing.mapper.OpVoucherLineMapper;
 import com.fssc.sharing.mapper.OpVoucherMapper;
 import com.fssc.sharing.service.VoucherService;
+import com.fssc.sharing.service.VoucherTemplateService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +18,8 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -84,5 +90,41 @@ class L1B02VoucherServiceTest {
     void 空凭证() {
         List<OpVoucherLine> lines = svcWith(Collections.emptyList()).lines(3L);
         assertTrue(lines.isEmpty());
+    }
+
+    /**
+     * 无模板回退的回归护栏。
+     *
+     * <p>审批回调触发制证时库内仍是 APPROVING（置 APPROVED 在制证之后），此时回退到
+     * {@code generate()} 必然撞上它的正面清单（只认 APPROVED/PAID/CLOSED），抛出的
+     * 「仅已审批通过的单据可生成凭证，当前状态: APPROVING」与真实原因（没配模板）无关。
+     * 现场表现就是「单据已审批、凭证台账却没有凭证」，且无人能看出为什么。</p>
+     */
+    @Test
+    @DisplayName("无模板 + 库内仍 APPROVING → 直接抛可执行文案，不回退到必抛的 generate")
+    void 无模板审批中给可执行文案() {
+        VoucherService svc = L1TestSupport.mockService(VoucherService.class);
+
+        ExpBill b = new ExpBill();
+        b.setId(7L);
+        b.setBillNo("JK202611200001");
+        b.setStatus("APPROVING");
+        b.setTotalAmount(new BigDecimal("5000.00"));
+        ExpBillMapper bm = mock(ExpBillMapper.class);
+        when(bm.selectById(7L)).thenReturn(b);
+        L1TestSupport.inject(svc, "expBillMapper", bm);
+
+        VoucherTemplateService ts = mock(VoucherTemplateService.class);
+        when(ts.resolveTemplate(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any())).thenReturn(null);
+        L1TestSupport.inject(svc, "voucherTemplateService", ts);
+
+        BizException ex = assertThrows(BizException.class,
+                () -> svc.generateByTemplate(7L, "EXP_LOAN"));
+        String msg = String.valueOf(ex.getMessage());
+        assertTrue(msg.contains("凭证模板"), "必须指出缺的是模板，实际: " + msg);
+        assertTrue(msg.contains("EXP_LOAN"), "必须给出期望的 sourceType，实际: " + msg);
+        assertFalse(msg.contains("当前状态: APPROVING"),
+                "不得再透出与真实原因无关的状态文案，实际: " + msg);
     }
 }

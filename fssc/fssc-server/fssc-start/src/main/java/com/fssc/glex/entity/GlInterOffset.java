@@ -29,4 +29,6 @@ public class GlInterOffset extends TenantAuditBase {
     private String offsetStatus;
     /** 记账凭证号 */
     private String voucherNo;
+    /** 来源内部往来申请（gl_inter_apply.id）：本期若存在申请单，抵消只由已确认申请驱动 */
+    private Long sourceApplyId;
 }

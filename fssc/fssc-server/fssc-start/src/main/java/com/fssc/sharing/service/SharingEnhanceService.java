@@ -310,6 +310,11 @@ public class SharingEnhanceService {
         // 流水号是唯一键、账户与公司决定这笔流水落在谁的账上、金额 0 与无日期都会让后续对账失效
         AssertUtil.notNull(s.getCompanyId(), ErrorCode.PARAM_INVALID, "请选择公司");
         AssertUtil.notNull(s.getBankAccountId(), ErrorCode.PARAM_INVALID, "请选择银行账户");
+        // 账户归属/存在性校验：原实现直接落库，可写入不存在的账户 id（悬空流水，后续对账/认领全部失效）
+        com.fssc.masterdata.entity.MdBankAccount acct = bankAccountMapper.selectById(s.getBankAccountId());
+        AssertUtil.notNull(acct, ErrorCode.PARAM_INVALID, "银行账户不存在（id=" + s.getBankAccountId() + "），请重新选择");
+        AssertUtil.isTrue(acct.getCompanyId() != null && acct.getCompanyId().equals(s.getCompanyId()),
+                ErrorCode.PARAM_INVALID, "所选银行账户不属于该公司，请重新选择账户");
         AssertUtil.notBlank(s.getBankSerial(), ErrorCode.PARAM_INVALID, "请输入银行流水号");
         AssertUtil.notNull(s.getTransDate(), ErrorCode.PARAM_INVALID, "请选择交易日期");
         AssertUtil.isTrue(s.getAmount() != null && s.getAmount().signum() > 0,

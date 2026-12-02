@@ -30,21 +30,6 @@ public final class UserContext {
         return u;
     }
 
-    /**
-     * 当前登录人的纳税主体 ID。
-     * <p>业务入口缺省公司时统一走这里，不再静默回退"公司 1"——那会把 A 主体的单据/锁/关账
-     * 记到 1 号主体名下。未登录或登录人未绑定主体时显式失败（fail-closed）。
-     */
-    public static Long requireCompanyId() {
-        LoginUser u = getRequired();
-        Long companyId = u.getCompanyId();
-        if (companyId == null) {
-            throw new BizException(ErrorCode.UNAUTHORIZED,
-                    "当前登录人未绑定纳税主体（companyId），请重新登录或切换公司后再操作");
-        }
-        return companyId;
-    }
-
     public static void clear() {
         TL.remove();
     }

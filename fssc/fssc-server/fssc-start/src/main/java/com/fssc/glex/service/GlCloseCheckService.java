@@ -130,8 +130,28 @@ public class GlCloseCheckService {
         if (pending > 0) {
             return "本期有 " + pending + " 条税金计提仍处审批中/已驳回，计提未完成";
         }
+        // 「是否已出凭证」必须看计提单关联的记账凭证（op_voucher.status=POSTED），
+        // 不能拿计提单自身 status 与 "POSTED" 比较：计提单状态机是 APPROVING → APPROVED，
+        // 永远不会取到 POSTED，原实现导致本项恒判失败（V5 第7幕 7.3 实测：
+        // 3 条计提已 APPROVED 且凭证已 POSTED，页面仍报「已审批但未出凭证（应落未落）」，
+        // 而同一时刻「落账挂接核查」用凭证口径显示 0 条异常 —— 两处口径不一致即此 bug）。
+        List<String> voucherNos = rows.stream()
+                .map(GlTaxProvision::getVoucherNo)
+                .filter(v -> v != null && !v.isBlank())
+                .toList();
+        Set<String> postedVouchers = new LinkedHashSet<>();
+        if (!voucherNos.isEmpty()) {
+            List<OpVoucher> vs = opVoucherMapper.selectList(new LambdaQueryWrapper<OpVoucher>()
+                    .in(OpVoucher::getVoucherNo, voucherNos));
+            for (OpVoucher v : vs == null ? Collections.<OpVoucher>emptyList() : vs) {
+                if ("POSTED".equalsIgnoreCase(String.valueOf(v.getStatus()))) {
+                    postedVouchers.add(v.getVoucherNo());
+                }
+            }
+        }
         long noVoucher = rows.stream()
-                .filter(r -> !"POSTED".equalsIgnoreCase(String.valueOf(r.getStatus())))
+                .filter(r -> r.getVoucherNo() == null || r.getVoucherNo().isBlank()
+                        || !postedVouchers.contains(r.getVoucherNo()))
                 .count();
         if (noVoucher > 0) {
             return "本期有 " + noVoucher + " 条税金计提已审批但未出凭证（应落未落），请到计提页查看挂接核查";

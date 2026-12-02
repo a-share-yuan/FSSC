@@ -6,6 +6,14 @@ import com.fssc.payplan.entity.PayPlan;
 import com.fssc.payplan.mapper.OpPlanPaidLogMapper;
 import com.fssc.payplan.mapper.PayPlanMapper;
 import com.fssc.sharing.entity.OpPayBatchDetail;
+import com.fssc.treasury.entity.TrFundPlan;
+import com.fssc.treasury.entity.TrFundPlanLine;
+import com.fssc.treasury.entity.TrFundPlanPaidLog;
+import com.fssc.treasury.mapper.TrFundPlanLineMapper;
+import com.fssc.treasury.mapper.TrFundPlanMapper;
+import com.fssc.treasury.mapper.TrFundPlanPaidLogMapper;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -70,6 +78,9 @@ public class PlanWritebackService {
 
     private final PayPlanMapper payPlanMapper;
     private final OpPlanPaidLogMapper planPaidLogMapper;
+    private final TrFundPlanMapper trFundPlanMapper;
+    private final TrFundPlanLineMapper trFundPlanLineMapper;
+    private final TrFundPlanPaidLogMapper trFundPlanPaidLogMapper;
 
     /** 总开关：false 时批次执行不回写计划（灰度/回退用） */
     @Value("${fssc.plan-writeback.enabled:true}")
@@ -158,6 +169,117 @@ public class PlanWritebackService {
             logRow.setAmount(e.getValue());
             logRow.setPaidAt(now);
             planPaidLogMapper.insert(logRow);
+        }
+    }
+
+    /**
+     * 批次打款成功后按收款方归集回写<b>资金计划明细行</b>实际数（OPT-19，与 D6 采购计划核销并列的第二腿）。
+     * 独立方法＋独立台账去重（tr_fund_plan_paid_log uk(batch_no,line_id)）：
+     * 采购计划零命中时 D6 不落台账，若共用其去重门，重试会把资金行实际数重复累加。
+     * 匹配键与 D6 同口径：本公司＋OUT 方向＋未全额执行的行，档案 id 优先、名称文本仅回退无 id 的行；
+     * 期间升序→预计日期升序→行 id 升序 FIFO 分配。REQUIRES_NEW：失败不拖垮已完成的付款。
+     */
+    @Transactional(rollbackFor = Exception.class, propagation = Propagation.REQUIRES_NEW)
+    public void writeBackFundPlanOnBatchPaid(Long batchCompanyId, String batchNo, List<OpPayBatchDetail> details) {
+        if (!enabled || details == null || details.isEmpty() || batchCompanyId == null) {
+            return;
+        }
+        Long logged = trFundPlanPaidLogMapper.selectCount(
+                new LambdaQueryWrapper<TrFundPlanPaidLog>().eq(TrFundPlanPaidLog::getBatchNo, batchNo));
+        if (logged != null && logged > 0) {
+            log.info("[OPT-19] 批次 {} 资金计划行实际数已归集过，跳过", batchNo);
+            return;
+        }
+        // 本公司未退场的计划（作废/关账/归档的计划不再承接执行数）
+        List<TrFundPlan> plans = trFundPlanMapper.selectList(new LambdaQueryWrapper<TrFundPlan>()
+                .eq(TrFundPlan::getCompanyId, batchCompanyId)
+                .notIn(TrFundPlan::getStatus, "VOIDED", "CLOSED", "ARCHIVED"));
+        if (plans.isEmpty()) {
+            return;
+        }
+        Map<Long, TrFundPlan> planById = new LinkedHashMap<>();
+        for (TrFundPlan p : plans) {
+            planById.put(p.getId(), p);
+        }
+        List<TrFundPlanLine> openLines = trFundPlanLineMapper.selectList(new LambdaQueryWrapper<TrFundPlanLine>()
+                .in(TrFundPlanLine::getPlanId, planById.keySet())
+                .eq(TrFundPlanLine::getDirection, "OUT")
+                .apply("actual_amount < amount"));
+        if (openLines.isEmpty()) {
+            return;
+        }
+        // 按收款主体归集本次打款金额（与 D6 同一归集规则）
+        Map<PayeeGroup, BigDecimal> byPayee = new LinkedHashMap<>();
+        for (OpPayBatchDetail d : details) {
+            if (d.getAmount() == null) {
+                continue;
+            }
+            String payeeName = blankToNull(d.getPayeeName());
+            if (d.getSupplierId() == null && payeeName == null) {
+                continue;
+            }
+            byPayee.merge(new PayeeGroup(d.getSupplierId(), payeeName), d.getAmount(), BigDecimal::add);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        // 同批同行只落一条台账（uk_batch_line）：id 命中组与名称回退组可能命中同一行，按批次汇总后落账
+        Map<Long, BigDecimal> allocByLine = new LinkedHashMap<>();
+        Map<Long, Long> planIdByLine = new LinkedHashMap<>();
+        for (Map.Entry<PayeeGroup, BigDecimal> e : byPayee.entrySet()) {
+            BigDecimal remaining = e.getValue();
+            if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            List<TrFundPlanLine> candidates = new ArrayList<>();
+            for (TrFundPlanLine l : openLines) {
+                if (l.getSupplierId() != null) {
+                    // 挂了档案的行只按 id 命中（名称近似不串户，同 D6 判据）
+                    if (l.getSupplierId().equals(e.getKey().supplierId())) {
+                        candidates.add(l);
+                    }
+                } else if (e.getKey().payeeName() != null
+                        && e.getKey().payeeName().equals(blankToNull(l.getCounterpartyName()))) {
+                    candidates.add(l);
+                }
+            }
+            candidates.sort(Comparator
+                    .comparing((TrFundPlanLine l) -> {
+                        String period = planById.get(l.getPlanId()).getPeriod();
+                        return period == null ? "" : period;
+                    })
+                    .thenComparing(l -> l.getExpectDate() == null ? java.time.LocalDate.MAX : l.getExpectDate())
+                    .thenComparing(TrFundPlanLine::getId));
+            for (TrFundPlanLine l : candidates) {
+                if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
+                    break;
+                }
+                BigDecimal actual = l.getActualAmount() == null ? BigDecimal.ZERO : l.getActualAmount();
+                BigDecimal unpaid = l.getAmount().subtract(actual);
+                if (unpaid.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+                BigDecimal alloc = unpaid.min(remaining);
+                TrFundPlanLine up = new TrFundPlanLine();
+                up.setId(l.getId());
+                up.setActualAmount(actual.add(alloc));
+                up.setUpdateTime(now);
+                trFundPlanLineMapper.updateById(up);
+                // 同一行可被多个归集组命中，本轮累计以内存值为准，避免同批次重复占用
+                l.setActualAmount(actual.add(alloc));
+                allocByLine.merge(l.getId(), alloc, BigDecimal::add);
+                planIdByLine.putIfAbsent(l.getId(), l.getPlanId());
+                remaining = remaining.subtract(alloc);
+                log.info("[OPT-19] 付款批次 {} 归集资金计划 {} 行 {} 实际数 {} 元（actual={}/{}，收款主体={}）",
+                        batchNo, l.getPlanId(), l.getLineNo(), alloc, l.getActualAmount(), l.getAmount(), e.getKey());
+            }
+        }
+        for (Map.Entry<Long, BigDecimal> e : allocByLine.entrySet()) {
+            TrFundPlanPaidLog logRow = new TrFundPlanPaidLog();
+            logRow.setPlanId(planIdByLine.get(e.getKey()));
+            logRow.setLineId(e.getKey());
+            logRow.setBatchNo(batchNo);
+            logRow.setAmount(e.getValue());
+            logRow.setPaidAt(now);
+            trFundPlanPaidLogMapper.insert(logRow);
         }
     }
 

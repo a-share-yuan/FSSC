@@ -7,7 +7,9 @@ import com.fssc.common.core.PageResult;
 import com.fssc.common.exception.BizException;
 import com.fssc.framework.security.UserContext;
 import com.fssc.framework.tenant.TenantContext;
+import com.fssc.glex.entity.GlInterApply;
 import com.fssc.glex.entity.GlInterOffset;
+import com.fssc.glex.mapper.GlInterApplyMapper;
 import com.fssc.glex.mapper.GlInterOffsetMapper;
 import com.fssc.invoice.entity.InvInvoice;
 import com.fssc.framework.facade.InvoiceDomainFacade;
@@ -38,6 +40,7 @@ import java.util.stream.Collectors;
 public class GlInterOffsetService {
 
     private final GlInterOffsetMapper mapper;
+    private final GlInterApplyMapper applyMapper;
     private final WfEngineFacade wfEngineFacade;
     private final RcReceivableMapper rcReceivableMapper;
     private final InvoiceDomainFacade invoiceFacade;
@@ -72,6 +75,59 @@ public class GlInterOffsetService {
         Long tenantId = TenantContext.getTenantId();
         long seq = countByPeriod(period) + 1;
         List<GlInterOffset> created = new ArrayList<>();
+        // 本期存在「内部往来申请」时，抵消只引用双方已确认的申请：金额来自申请单，
+        // 未确认（草稿/审批中/待确认/驳回）的对一律不进抵消——这是申请单存在的意义，
+        // 也是「未确认对混入抵消」反置探针的判据面。
+        Long applyCnt = applyMapper.selectCount(new LambdaQueryWrapper<GlInterApply>()
+                .eq(GlInterApply::getPeriod, period));
+        if (applyCnt != null && applyCnt > 0) {
+            List<GlInterApply> confirmed = applyMapper.selectList(new LambdaQueryWrapper<GlInterApply>()
+                    .eq(GlInterApply::getPeriod, period)
+                    .eq(GlInterApply::getStatus, "CONFIRMED")
+                    .isNull(GlInterApply::getOffsetId));
+            if (confirmed.isEmpty()) {
+                log.info("期间 {} 有 {} 张内部往来申请但无「双方已确认且未抵消」的对，本期不生成抵消",
+                        period, applyCnt);
+                return created;
+            }
+            for (GlInterApply a : confirmed) {
+                BigDecimal amount = a.getAmount() == null ? BigDecimal.ZERO : a.getAmount();
+                if (amount.signum() <= 0) {
+                    continue;
+                }
+                assertDistinctCompanies(a.getFromCompanyId(), a.getToCompanyId());
+                GlInterOffset out = newEntry(tenantId, period, a.getFromCompanyId(), a.getToCompanyId(),
+                        "PAYABLE", amount, seq);
+                seq++;
+                GlInterOffset in = newEntry(tenantId, period, a.getToCompanyId(), a.getFromCompanyId(),
+                        "RECEIVABLE", amount, seq);
+                seq++;
+                out.setSourceApplyId(a.getId());
+                in.setSourceApplyId(a.getId());
+                mapper.insert(out);
+                mapper.insert(in);
+                GlInterApply link = new GlInterApply();
+                link.setId(a.getId());
+                link.setOffsetId(out.getId());
+                applyMapper.updateById(link);
+                created.add(out);
+                created.add(in);
+                log.info("内部往来申请 {} 生成抵消对 {}→{} 金额 {}", a.getApplyNo(),
+                        a.getFromCompanyId(), a.getToCompanyId(), amount);
+            }
+            if (!created.isEmpty()) {
+                BigDecimal total = created.stream().map(GlInterOffset::getAmount)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                try {
+                    wfEngineFacade.start("GL_OFFSET", created.get(0).getId(), userId(),
+                            "内部往来抵消-" + period, total);
+                } catch (Exception ex) {
+                    log.error("内部往来抵消 {} 发起抵消审批失败: {}", period, ex.getMessage(), ex);
+                    throw ex;
+                }
+            }
+            return created;
+        }
         // 缺陷D4(20260919)：公司对不再硬编码 (1,2)(2,3)(3,1)——演示库公司为 1/31~37（2、3 不存在），
         // 固定公司对的余额恒为 0，抵消永远静默跳过、流程永不发起（GL-10 阻塞根因）。
         // 现按「sys_config gl.offset.companyPairs（fromId:toId,..）→ 未配置则按有余额公司自适应配对」解析。

@@ -34,17 +34,48 @@
           <el-button type="primary" @click="loadList">查询</el-button>
           <el-button @click="resetFilter">重置</el-button>
         </el-form-item>
+        <el-form-item label="维度">
+          <el-radio-group v-model="dim" size="small">
+            <el-radio-button value="detail">明细</el-radio-button>
+            <el-radio-button value="item">按费用类型</el-radio-button>
+            <el-radio-button value="month">按月份</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
       </el-form>
 
       <SkeletonList v-if="loading" :rows="8" :cols="5" />
-      <el-table v-else :data="pagedList" size="small" stripe border show-summary :summary-method="getSummary"
-                empty-text="暂无数据" v-loading="loading" @row-click="openTrace" style="cursor:pointer">
-        <el-table-column prop="companyName" label="公司" min-width="120" show-overflow-tooltip />
-        <el-table-column prop="deptName" label="部门" min-width="120" show-overflow-tooltip />
-        <el-table-column prop="itemName" label="预算项" min-width="180" show-overflow-tooltip sortable />
-        <el-table-column prop="period" label="期间" width="80" sortable />
+      <el-table v-else :data="displayList" size="small" stripe border show-summary :summary-method="getSummary"
+                empty-text="暂无数据" v-loading="loading" @row-click="openTrace" :style="dim === 'detail' ? 'cursor:pointer' : ''">
+        <el-table-column v-if="dim !== 'detail'" prop="label" :label="dim === 'item' ? '费用类型' : '期间'" min-width="200" show-overflow-tooltip sortable />
+        <el-table-column v-if="dim === 'detail'" prop="companyName" label="公司" min-width="120" show-overflow-tooltip />
+        <el-table-column v-if="dim === 'detail'" prop="deptName" label="部门" min-width="120" show-overflow-tooltip />
+        <el-table-column v-if="dim === 'detail'" prop="itemName" label="预算项" min-width="180" show-overflow-tooltip sortable />
+        <el-table-column v-if="dim === 'detail'" prop="period" label="期间" width="80" sortable />
         <el-table-column prop="total" label="预算(含调整)" width="130" align="right" sortable>
           <template #default="{ row }">{{ fmt(row.total) }}</template>
+        </el-table-column>
+        <el-table-column prop="adjustAmount" label="本期调整额度" width="130" align="right" sortable>
+          <template #header>
+            <el-tooltip content="已审批预算调整单的净额：增拨/调入为正，调减/调出为负" placement="top">
+              <span>本期调整额度</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <span :style="{ color: Number(row.adjustAmount || 0) < 0 ? '#f56c6c' : '' }">{{ fmt(row.adjustAmount) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="prevActual" label="上期实际对照" width="130" align="right" sortable>
+          <template #header>
+            <el-tooltip content="同维度上一期间的核销数：月度行取上一月（1月取上年12月），全年行取上年全年；无上期预算行时显示—" placement="top">
+              <span>上期实际对照</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <el-tooltip v-if="row.prevActual != null" :content="'对照期间：' + (row.prevPeriod || '上期')" placement="top">
+              <span>{{ fmt(row.prevActual) }}</span>
+            </el-tooltip>
+            <span v-else style="color:#c0c4cc">—</span>
+          </template>
         </el-table-column>
         <el-table-column prop="occupy" label="占用" width="120" align="right" sortable>
           <template #default="{ row }">{{ fmt(row.occupy) }}</template>
@@ -57,7 +88,7 @@
             <span :style="{ color: Number(row.balance || 0) < 0 ? '#f56c6c' : '#67c23a', fontWeight: 600 }">{{ fmt(row.balance) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="流水" width="80" align="center">
+        <el-table-column v-if="dim === 'detail'" label="流水" width="80" align="center">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click.stop="openTrace(row)">查看</el-button>
           </template>
@@ -68,6 +99,7 @@
         </template>
       </el-table>
       <el-pagination
+        v-if="dim === 'detail'"
         v-model:current-page="page.current" v-model:page-size="page.size"
         :total="filteredList.length" :page-sizes="[20, 50, 100]"
         layout="total, prev, pager, next, jumper"
@@ -118,6 +150,8 @@ const list = ref([])
 const loading = ref(false)
 const filter = reactive({ period: '', deptId: null, companyId: null, itemId: null })
 const page = reactive({ current: 1, size: 20 })
+// 展示维度：明细 / 按费用类型 / 按月份（聚合在客户端做，与明细同源同过滤，加总必然一致）
+const dim = ref('detail')
 
 const depts = ref([])
 const companies = ref([])
@@ -163,6 +197,45 @@ const pagedList = computed(() => {
   return filteredList.value.slice(start, start + page.size)
 })
 
+// 维度聚合：对过滤后的明细按费用类型/月份分组求和（上期实际仅统计存在上期行的部分，全无则置 null 显示—）
+const aggList = computed(() => {
+  if (dim.value === 'detail') return []
+  const groups = new Map()
+  for (const r of filteredList.value) {
+    let key, label
+    if (dim.value === 'item') {
+      key = r.itemId != null ? 'I' + r.itemId : 'N' + (r.itemName || '')
+      label = r.itemName || '未分类'
+    } else {
+      const y = r.budgetYear || ''
+      key = y + '-' + (r.period || '')
+      label = (y ? y + '年' : '') + (r.period === '全年' ? '全年' : (r.period || '') + '月')
+    }
+    if (!groups.has(key)) {
+      groups.set(key, { key, label, total: 0, adjustAmount: 0, prevActual: 0, hasPrev: false, occupy: 0, writeOff: 0, balance: 0 })
+    }
+    const g = groups.get(key)
+    g.total += Number(r.total || 0)
+    g.adjustAmount += Number(r.adjustAmount || 0)
+    g.occupy += Number(r.occupy || 0)
+    g.writeOff += Number(r.writeOff || 0)
+    g.balance += Number(r.balance || 0)
+    if (r.prevActual != null) { g.prevActual += Number(r.prevActual); g.hasPrev = true }
+  }
+  const arr = [...groups.values()].map((g) => ({ ...g, prevActual: g.hasPrev ? g.prevActual : null }))
+  if (dim.value === 'month') {
+    // 期间按数值排序（全年=0 居首），避免字典序把 10月 排到 2月 之前
+    return arr.sort((a, b) => {
+      const [ya, pa] = a.key.split('-')
+      const [yb, pb] = b.key.split('-')
+      if (ya !== yb) return ya.localeCompare(yb)
+      return (pa === '全年' ? 0 : Number(pa)) - (pb === '全年' ? 0 : Number(pb))
+    })
+  }
+  return arr.sort((a, b) => b.total - a.total)
+})
+const displayList = computed(() => (dim.value === 'detail' ? pagedList.value : aggList.value))
+
 function applyClientFilter() {
   page.current = 1
 }
@@ -192,6 +265,8 @@ function resetFilter() {
 const trace = reactive({ visible: false, loading: false, title: '', rows: [] })
 
 async function openTrace(row) {
+  // 聚合行无预算明细 id，流水穿透仅在明细维度开放
+  if (dim.value !== 'detail' || !row?.budgetItemId) return
   trace.title = `占用流水 — ${row.itemName || ''}（${row.period || ''}）`
   trace.visible = true
   trace.rows = []
@@ -221,7 +296,7 @@ function getSummary({ columns, data }) {
   const sums = []
   columns.forEach((col, i) => {
     if (i === 0) { sums[i] = '合计'; return }
-    if (['total', 'occupy', 'writeOff', 'balance'].includes(col.property)) {
+    if (['total', 'adjustAmount', 'prevActual', 'occupy', 'writeOff', 'balance'].includes(col.property)) {
       sums[i] = fmt(data.reduce((s, r) => s + Number(r?.[col.property] || 0), 0))
     } else sums[i] = ''
   })

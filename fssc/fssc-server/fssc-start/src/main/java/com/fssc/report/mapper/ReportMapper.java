@@ -247,15 +247,30 @@ public interface ReportMapper {
             "group by r.customer_id order by balance desc</script>")
     List<Map<String, Object>> arAging(@Param("scopeCompanyId") Long scopeCompanyId);
 
-    /** 3. 资金收支汇总：按月度统计收支金额 */
-    @Select("<script>select date_format(trans_date, '%Y-%m') as period, " +
-            "sum(case when amount > 0 then amount else 0 end) as income, " +
-            "sum(case when amount &lt; 0 then abs(amount) else 0 end) as expense, " +
-            "sum(amount) as netAmount, count(*) as transCnt " +
-            "from op_bank_statement " +
-            "where 1=1 " +
+    /** 3. 资金收支汇总：按月度统计资金实际收付
+     *  <p>口径（D-G10-02 订正）：统计<b>系统内真实发生的资金收付</b>——
+     *  支出＝已放款付款批次（PAID/CLOSED/ARCHIVED，按付款完成时间归月），
+     *  收入＝已核销收款单（rc_receipt.status=WRITTEN_OFF，按收款日期归月）。
+     *  <p>原实现读 op_bank_statement 有两个硬伤：①银行流水是「对账底稿」，未导入时报表恒空
+     *  （G1~G3 实际付了 11 万、收了 14.69 万，报表 0 条）；②按 {@code amount} 符号判收支，
+     *  而该表 amount 恒为正、方向在 {@code trans_type}（收款 CREDIT/付款 DEBIT）⇒ 一旦有数据，
+     *  支出恒 0、收入虚增。银行流水仍在对账模块单独使用，不进本报表，避免与付款批次重复计数。 */
+    @Select("<script>select t.period as period, sum(t.income) as income, sum(t.expense) as expense, " +
+            "sum(t.income) - sum(t.expense) as netAmount, sum(t.transCnt) as transCnt from (" +
+            "select date_format(ifnull(finish_time, create_time), '%Y-%m') as period, 0 as income, " +
+            "sum(total_amount) as expense, count(*) as transCnt from op_pay_batch " +
+            "where del_flag = 0 and status in ('PAID','CLOSED','ARCHIVED') " +
             "<if test='scopeCompanyId != null'>and company_id = #{scopeCompanyId}</if> " +
-            "group by date_format(trans_date, '%Y-%m') order by period desc limit 12</script>")
+            "group by date_format(ifnull(finish_time, create_time), '%Y-%m') " +
+            "union all " +
+            "select date_format(rc.receipt_date, '%Y-%m') as period, sum(rc.amount) as income, 0 as expense, " +
+            "count(*) as transCnt from rc_receipt rc " +
+            "where rc.del_flag = 0 and rc.status = 'WRITTEN_OFF' and rc.receipt_date is not null " +
+            "<if test='scopeCompanyId != null'>and exists (select 1 from rc_receipt_line l join rc_receivable r " +
+            "on r.id = l.receivable_id where l.receipt_id = rc.id and l.del_flag = 0 " +
+            "and r.company_id = #{scopeCompanyId})</if> " +
+            "group by date_format(rc.receipt_date, '%Y-%m') " +
+            ") t group by t.period order by t.period desc limit 12</script>")
     List<Map<String, Object>> cashFlowSummary(@Param("scopeCompanyId") Long scopeCompanyId);
 
     /** 4. 资金余额表：各银行账户当前余额 */
@@ -512,4 +527,56 @@ public interface ReportMapper {
     List<Map<String, Object>> treasuryFlow(@Param("bankAccount") String bankAccount,
                                             @Param("period") String period,
                                             @Param("scopeCompanyId") Long scopeCompanyId);
+
+    /**
+     * 21. 对公预付待冲销汇总：按往来单位汇总在途/已记账未冲销金额。
+     *
+     * <p>口径（实测 exp_bill）：对公预付＝bill_type='PAY' 且 bill_sub_type='PREPAY'；
+     * 冲销额＝offset_amount（对公结算审批通过时由 ExpenseWfEventListener 回写）；
+     * 待冲销余额＝total_amount − offset_amount，只保留余额&gt;0 的单。
+     * 已记账＝voucher_no 非空（凭证在审批通过即生成，status 到 APPROVED 就可能有凭证，
+     * 故不以 status=POSTED 判定）；在途＝凭证未生成的有效单。
+     * 往来单位＝customer_id（实测指向 crm_customer），名称缺失时回落 payee_name；
+     * customer_id 为空的单按 payee_name 归组，避免不同收款方被并成一行。</p>
+     */
+    @Select("<script>select case when b.customer_id is not null then concat('C', b.customer_id) " +
+            "else concat('N', ifnull(b.payee_name, '')) end as customerKey, " +
+            "max(coalesce(c.customer_name, b.payee_name, '未登记往来单位')) as customerName, " +
+            "count(*) as billCnt, sum(b.total_amount) as prepayAmount, sum(b.offset_amount) as offsetAmount, " +
+            "sum(case when b.voucher_no is null or b.voucher_no = '' then b.total_amount - b.offset_amount else 0 end) as inTransitAmount, " +
+            "sum(case when b.voucher_no is not null and b.voucher_no &lt;&gt; '' then b.total_amount - b.offset_amount else 0 end) as postedAmount, " +
+            "sum(b.total_amount - b.offset_amount) as balance " +
+            "from exp_bill b left join crm_customer c on c.id = b.customer_id and c.del_flag = 0 " +
+            "where b.del_flag = 0 and b.bill_type = 'PAY' and b.bill_sub_type = 'PREPAY' " +
+            "and b.status not in ('DRAFT','REJECTED','VOID','WITHDRAWN','CLOSED','TERMINATED') " +
+            "and b.total_amount &gt; b.offset_amount " +
+            "<if test='scopeCompanyId != null'>and b.company_id = #{scopeCompanyId}</if> " +
+            "<if test='scopeDeptIds != null'>and b.dept_id in <foreach collection='scopeDeptIds' item='did' open='(' separator=',' close=')'>#{did}</foreach></if> " +
+            "<if test='scopeUserId != null'>and b.apply_user_id = #{scopeUserId}</if> " +
+            "group by customerKey order by balance desc</script>")
+    List<Map<String, Object>> prepayOffsetSummary(@Param("scopeCompanyId") Long scopeCompanyId,
+                                                  @Param("scopeDeptIds") List<Long> scopeDeptIds,
+                                                  @Param("scopeUserId") Long scopeUserId);
+
+    /** 22. 对公预付待冲销明细：逐单列示预付/已冲/余额与在途/已记账阶段，口径同 prepayOffsetSummary。 */
+    @Select("<script>select b.bill_no as billNo, b.title, " +
+            "coalesce(c.customer_name, b.payee_name, '未登记往来单位') as customerName, " +
+            "b.apply_user_name as applyUserName, b.apply_date as applyDate, " +
+            "b.total_amount as prepayAmount, b.offset_amount as offsetAmount, " +
+            "(b.total_amount - b.offset_amount) as balance, b.status, b.voucher_no as voucherNo, " +
+            "case when b.voucher_no is not null and b.voucher_no &lt;&gt; '' then 'POSTED' else 'IN_TRANSIT' end as offsetStage " +
+            "from exp_bill b left join crm_customer c on c.id = b.customer_id and c.del_flag = 0 " +
+            "where b.del_flag = 0 and b.bill_type = 'PAY' and b.bill_sub_type = 'PREPAY' " +
+            "and b.status not in ('DRAFT','REJECTED','VOID','WITHDRAWN','CLOSED','TERMINATED') " +
+            "and b.total_amount &gt; b.offset_amount " +
+            "<if test='kw != null and kw != \"\"'>and (b.bill_no like concat('%',#{kw},'%') " +
+            "or b.payee_name like concat('%',#{kw},'%') or c.customer_name like concat('%',#{kw},'%'))</if> " +
+            "<if test='scopeCompanyId != null'>and b.company_id = #{scopeCompanyId}</if> " +
+            "<if test='scopeDeptIds != null'>and b.dept_id in <foreach collection='scopeDeptIds' item='did' open='(' separator=',' close=')'>#{did}</foreach></if> " +
+            "<if test='scopeUserId != null'>and b.apply_user_id = #{scopeUserId}</if> " +
+            "order by b.id desc limit 500</script>")
+    List<Map<String, Object>> prepayOffsetDetail(@Param("kw") String kw,
+                                                 @Param("scopeCompanyId") Long scopeCompanyId,
+                                                 @Param("scopeDeptIds") List<Long> scopeDeptIds,
+                                                 @Param("scopeUserId") Long scopeUserId);
 }

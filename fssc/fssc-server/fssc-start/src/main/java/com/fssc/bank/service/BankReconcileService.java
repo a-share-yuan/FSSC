@@ -585,15 +585,57 @@ public class BankReconcileService {
         if (ym == null) {
             ym = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMM"));
         }
-        SheetResult r = computeSheet(bankAccountId, ym);
+        // 账户前置校验：调节表只能按「单一银行账户」口径出具。
+        // 此前 bankAccountId 为空时 computeSheet 会把全公司流水混算成一份没有主体的表，
+        // 账户被删/跨公司也能照出——既算不准，也无法追到是哪本账对不平。
+        MdBankAccount acct = requireAccount(bankAccountId);
+        Long acctId = acct.getId();
+        SheetResult r = computeSheet(acctId, ym);
+        r.setBankAccountId(acctId);
+        r.setBankAccountName(acct.getAccountName());
         // 未达账差异明细写入数据库记录（衔接余额调节表）。
         // 同键 (账户, 月份, 来源引用) 走 upsert 而不是重建，既有行 id/create_by/清结标注保留；
         // 反复点【调节表】不会让行 id 漂移，人工维护的状态也不会丢。
-        MdBankAccount acct = bankAccountId == null ? null : bankAccountMapper.selectById(bankAccountId);
-        saveReconItems(bankAccountId, acct == null ? null : acct.getBankAccount(), ym,
+        saveReconItems(acctId, acct.getBankAccount(), ym,
                 r.getBankIn(), "BANK_IN", r.getBankOut(), "BANK_OUT",
                 r.getEntOut(), "ENT_OUT", r.getEntIn(), "ENT_IN");
         return r;
+    }
+
+    /**
+     * 余额调节表的账户前置校验（P1-07）。
+     *
+     * <p>规则：</p>
+     * <ol>
+     *   <li>显式传了账户 → 必须存在（逻辑删除即视为不存在），防越权按 id 探他人账户；</li>
+     *   <li>没传账户 → 本公司名下<b>恰好只有 1 户</b>时自动取它（老交互不打断）；</li>
+     *   <li>没传且多户 → 要求先选账户，<b>不做多账户合并</b>（合并表在会计上没有主体，无法签字）；</li>
+     *   <li>没传且 0 户 → 明确报「先去维护账户」，而不是出一张全 0 的空表让人误判为"已经对平"。</li>
+     * </ol>
+     */
+    private MdBankAccount requireAccount(Long bankAccountId) {
+        if (bankAccountId != null) {
+            MdBankAccount a = bankAccountMapper.selectById(bankAccountId);
+            if (a == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "银行账户不存在或已删除（id=" + bankAccountId + "），请重新选择账户");
+            }
+            return a;
+        }
+        Long companyId = UserContext.getRequired().getCompanyId();
+        List<MdBankAccount> own = bankAccountMapper.selectList(new LambdaQueryWrapper<MdBankAccount>()
+                .eq(companyId != null, MdBankAccount::getCompanyId, companyId)
+                .orderByAsc(MdBankAccount::getId));
+        if (own.isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "本公司尚未维护银行账户，无法出具余额调节表；请先在【主数据›银行账户】新增账户后重试");
+        }
+        if (own.size() > 1) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "请先选择银行账户：余额调节表按单一账户口径出具（本公司现有 " + own.size()
+                            + " 个账户），不做多账户合并");
+        }
+        return own.get(0);
     }
 
     /** 纯读计算（不写库）：定稿校验 {@link #reconDiff} 复用，避免审批收尾链路触发明细重建。 */
@@ -1154,6 +1196,9 @@ public class BankReconcileService {
             exist.setAccountNo(accountNo);
             exist.setRemark(remark);
             bankBalanceMapper.updateById(exist);
+            // 快照与主数据余额联动：付款执行校验读 md_bank_account.balance，
+            // 只写快照会让刚「登记余额」的账户仍按旧值判定余额不足（D-G2-21）。
+            syncMasterBalance(accountId, balance);
             return exist.getId();
         }
         BankBalance bb = new BankBalance();
@@ -1165,7 +1210,17 @@ public class BankReconcileService {
         bb.setReconStatus("SAVED");
         bb.setRemark(remark);
         bankBalanceMapper.insert(bb);
+        syncMasterBalance(accountId, balance);
         return bb.getId();
+    }
+
+    /** 登记余额后同步主数据当前余额（付款/调拨校验的唯一取数口径）。 */
+    private void syncMasterBalance(Long accountId, BigDecimal balance) {
+        MdBankAccount upd = new MdBankAccount();
+        upd.setId(accountId);
+        upd.setBalance(balance);
+        bankAccountMapper.updateById(upd);
+        log.info("登记余额同步主数据：account={} balance={}", accountId, balance);
     }
 
     /**
@@ -1217,10 +1272,18 @@ public class BankReconcileService {
      * <p>权限：{@code bank:reconcile:list}（银企对账域）——查询权限随域走，
      * 符合「银行对账岗的应收清单是银行域的视图」。
      */
-    public PageResult<RcReceivable> claimableReceivables(long pageNum, long pageSize, String keyword) {
+    public PageResult<RcReceivable> claimableReceivables(long pageNum, long pageSize, String keyword, Long statementId) {
         LambdaQueryWrapper<RcReceivable> qw = new LambdaQueryWrapper<RcReceivable>()
                 .gt(RcReceivable::getRemainAmount, BigDecimal.ZERO)
                 .ne(RcReceivable::getStatus, "DONE");
+        // 本册过滤：认领弹层由某条流水唤起，只能认领同一主体（company_id）的应收单。
+        // 原实现只按余额过滤，会把并发别册/别公司的应收单列进来（G5 缺陷 D-G5-07②）。
+        if (statementId != null) {
+            OpBankStatement st = statementMapper.selectById(statementId);
+            if (st != null && st.getCompanyId() != null) {
+                qw.eq(RcReceivable::getCompanyId, st.getCompanyId());
+            }
+        }
         if (keyword != null && !keyword.isBlank()) {
             String kw = keyword.trim();
             // 客户名不在本表 ⇒ 先按客户名反查客户 id，再按 id 集合过滤；

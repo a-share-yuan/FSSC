@@ -113,6 +113,24 @@ public class WfNodeConfigResolver {
     }
 
     /**
+     * OPT-29 全部 {@code node_type=SCAN}（扫描确认节点）的节点键集合，形如 {@code modelKey:nodeKey}。
+     * 与 {@link #poolNodeKeys()} 同一做法：扫描工作台按行筛「扫描确认」待办，一次载入批量判定。
+     */
+    public Set<String> scanNodeKeys() {
+        Set<String> out = new LinkedHashSet<>();
+        for (WfNodeConfig nc : loadAllCached()) {
+            if (nc.getModelKey() == null || nc.getNodeKey() == null) {
+                continue;
+            }
+            String type = nc.getNodeType() == null ? "" : nc.getNodeType().trim();
+            if ("SCAN".equalsIgnoreCase(type)) {
+                out.add(nc.getModelKey() + ":" + nc.getNodeKey());
+            }
+        }
+        return out;
+    }
+
+    /**
      * AUTO（按角色自动指派）档节点的 {@code modelKey:nodeKey -> assign_value 角色码} 映射。
      *
      * <p>为什么需要：Flowable 的 {@code taskCandidateGroupIn} 只回「未指派」的任务，而 AUTO 档在节点

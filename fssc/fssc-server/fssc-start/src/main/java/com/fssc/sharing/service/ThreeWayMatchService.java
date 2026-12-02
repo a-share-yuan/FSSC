@@ -773,7 +773,7 @@ public class ThreeWayMatchService {
         // 预付款是「先款后货」，收货单与发票在付款时点尚不存在，四单齐套校验结构性不可达——
         // 只要走通用档，任何预付款都必报「未关联收货单」「关联发票 0」而被冻死。
         // 预付款的正解是按合同/订单＋预付款比例上限管控，核销由后续【预付冲销】承担。
-        if ("EXP_PREPAY".equalsIgnoreCase(bill.getBillSubType())) {
+        if ("EXP_PREPAY".equalsIgnoreCase(bill.getBillSubType()) || "PREPAY".equalsIgnoreCase(bill.getBillSubType())) {
             return checkPrepay(bill, r, pay);
         }
 

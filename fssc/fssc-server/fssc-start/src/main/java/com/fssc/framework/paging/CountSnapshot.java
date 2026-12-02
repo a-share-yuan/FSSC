@@ -92,6 +92,29 @@ public final class CountSnapshot {
                 + s.getUserId() + "/" + (child == null ? 0 : child.size());
     }
 
+    /**
+     * 按签名前缀失效一批快照——<b>写操作之后必须调用</b>。
+     *
+     * <p>为什么需要它：TTL 60 秒的代价原本写成「总数最多陈旧 60 秒，页码可能少一页」，
+     * 但用户在场时的动作是「过账一张 → 停在当前筛选『未过账』→ 看页脚」，此时陈旧的不是页码
+     * 而是<b>操作结果本身</b>：单笔过账成功、行已变成已过账，页脚却还写着过账前的条数，
+     * 看起来像"没生效"（V5 人工测试 7.3d/DEF-07、8.1a/DEF-10 同一族）。</p>
+     *
+     * <p>前缀取签名第一段（如 {@code op_voucher|}、{@code img_batch/}），粒度按业务域，
+     * 不追求精确到单条——同一域多失效几条只多付几次 COUNT，比让用户看到旧数字便宜得多。</p>
+     *
+     * @param keyPrefix 签名前缀；null/空串时不做任何事（避免误清全表）
+     * @return 失效条目数（观测用）
+     */
+    public static int invalidateByPrefix(String keyPrefix) {
+        if (keyPrefix == null || keyPrefix.isEmpty()) {
+            return 0;
+        }
+        int before = CACHE.size();
+        CACHE.keySet().removeIf(k -> k != null && k.startsWith(keyPrefix));
+        return before - CACHE.size();
+    }
+
     /** 清空全部快照（测试用；生产不调用——靠 TTL 自然过期）。 */
     public static void clear() {
         CACHE.clear();

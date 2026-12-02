@@ -6,8 +6,12 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fssc.common.core.ErrorCode;
 import com.fssc.common.core.PageResult;
 import com.fssc.common.exception.BizException;
+import com.fssc.customer.entity.CrmCustomer;
+import com.fssc.customer.service.CustomerService;
 import com.fssc.expense.entity.ExpBill;
+import com.fssc.expense.entity.ExpBillLine;
 import com.fssc.expense.entity.ExpBillPayment;
+import com.fssc.expense.mapper.ExpBillLineMapper;
 import com.fssc.expense.mapper.ExpBillMapper;
 import com.fssc.expense.mapper.ExpBillPaymentMapper;
 import com.fssc.framework.datasource.FsscDataSource;
@@ -21,10 +25,14 @@ import com.fssc.glex.mapper.GlTaxProvisionMapper;
 import com.fssc.invoice.entity.InvBillInvoice;
 import com.fssc.invoice.entity.InvInvoice;
 import com.fssc.invoice.entity.InvInvoiceGlobal;
+import com.fssc.invoice.entity.InvInvoiceLine;
 import com.fssc.invoice.mapper.InvBillInvoiceMapper;
 import com.fssc.invoice.mapper.InvInvoiceGlobalMapper;
+import com.fssc.invoice.mapper.InvInvoiceLineMapper;
 import com.fssc.invoice.mapper.InvInvoiceMapper;
+import com.fssc.masterdata.entity.MdMatchTolerance;
 import com.fssc.masterdata.entity.MdSupplier;
+import com.fssc.masterdata.mapper.MdMatchToleranceMapper;
 import com.fssc.masterdata.mapper.MdSupplierMapper;
 import com.fssc.purchase.entity.PoReceipt;
 import com.fssc.purchase.service.PurchaseService;
@@ -48,12 +56,16 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -77,8 +89,16 @@ public class InvoiceService {
     private final SysUserRoleMapper sysUserRoleMapper;
     private final SysUserMapper sysUserMapper;
     private final OrgGuard orgGuard;
+    /** 客户档案唯一入口：开票提交时严格解析购买方，查不到不建户（D-G3-18）。 */
+    private final CustomerService customerService;
     private final ExpBillMapper expBillMapper;
     private final ExpBillPaymentMapper expBillPaymentMapper;
+    /** 自动匹配用：单据明细行税率/金额（只读，不改 expense 域） */
+    private final ExpBillLineMapper expBillLineMapper;
+    /** 自动匹配用：发票明细行税率/金额 */
+    private final InvInvoiceLineMapper invInvoiceLineMapper;
+    /** 自动匹配容差：与三单匹配共用 md_match_tolerance 维度表（只读，配置维护仍走原入口） */
+    private final MdMatchToleranceMapper mdMatchToleranceMapper;
     private final PurchaseService purchaseService;
     /** 发票与收货单匹配时自动生成暂估冲回 + 正式入账凭证（内部 REQUIRES_NEW + 全量兜底） */
     private final VoucherService voucherService;
@@ -306,11 +326,28 @@ public class InvoiceService {
         private BigDecimal certifiedTax;
     }
 
+    /** 取第一个非空白值（发票表 buyer_name/invoice_title、buyer_tax_no/tax_no 是两套同义列，哪套有值用哪套）。 */
+    private static String firstNonBlank(String a, String b) {
+        return a != null && !a.isBlank() ? a : b;
+    }
+
     /** 销售发票开具（OTC02 INVOICE_ISSUE）：登记待开发票并发起开票审批流（应收会计→财务经理→财务总监）。 */
     @Transactional(rollbackFor = Exception.class)
     public Long issue(InvInvoice invoice) {
         orgGuard.assertCompanyAllowed(invoice.getCompanyId());
         requireManualHeader(invoice);
+        // 开票页已改为"选择客户档案"，此处兜底：既没传 customerId、税号/名称也解析不到，就拦在提交环节，
+        // 不允许像旧版那样在开票审批通过时悄悄新建一条客户档案（D-G3-18）。
+        CrmCustomer buyer = customerService.resolveStrict(invoice.getCustomerId(),
+                firstNonBlank(invoice.getBuyerTaxNo(), invoice.getTaxNo()),
+                firstNonBlank(invoice.getBuyerName(), invoice.getInvoiceTitle()));
+        if (buyer == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "购买方「" + firstNonBlank(invoice.getInvoiceTitle(), invoice.getBuyerName())
+                            + "」不在客户档案中：请先在【基础档案›客户档案】建档并核准，开票时从档案中选择");
+        }
+        customerService.requireSelectable(buyer);
+        invoice.setCustomerId(buyer.getId());
         if (invoice.getAmount() == null || invoice.getNetAmount() == null || invoice.getTaxAmount() == null) {
             throw new BizException(ErrorCode.PARAM_INVALID, "金额/不含税/税额必填");
         }
@@ -1127,13 +1164,26 @@ public class InvoiceService {
     }
 
     /**
-     * 进项「发票补录」金额更正（的出口）：补录时把税额填成 0，会让三单匹配按
-     * 「价税 − 税额」折算后判成「发票超收货超容差」，而票号上有 uk_tenant_inv 唯一键 ⇒ 作废后同号码录不回来，
-     * 光补 inv:void/inv:unbind 两道门并不能纠错。这里给一张<b>未被占用</b>的进项票一个改额通道：
-     * 只改三个金额字段并把 VOID/NORMAL 归位成 NORMAL，票号、销方、日期、影像一律不动，记录追加进 remark。
+     * 进项「发票补录」金额更正——对外直调入口已收守卫（OPT-23）。
+     *
+     * <p>改额必须走变更单审批（INV_CHANGE）：申请→审批→{@link #applyCorrectEntry} 生效。
+     * 本方法保留签名仅为编译兼容，任何绕过审批的直调一律拒绝；
+     * 旧 {@code /invoice/correct} 端点已改为转建变更申请（见 InvoiceController）。</p>
      */
     public void correctEntry(Long invoiceId, BigDecimal netAmount, BigDecimal taxAmount,
                              BigDecimal amount, String reason) {
+        throw new BizException(ErrorCode.PARAM_INVALID,
+                "发票金额更正已收口为变更单审批：请提交发票变更申请（INV_CHANGE），审批通过后自动生效");
+    }
+
+    /**
+     * 金额更正生效腿（仅供 INV_CHANGE 审批收尾 {@code InvChangeRequestService.applyApproved} 调用）：
+     * 补录时把税额填成 0，会让三单匹配按「价税 − 税额」折算后判成「发票超收货超容差」，
+     * 而票号上有 uk_tenant_inv 唯一键 ⇒ 作废后同号码录不回来。这里给一张<b>未被占用</b>的进项票改额：
+     * 只改三个金额字段并把 VOID/NORMAL 归位成 NORMAL，票号、销方、日期、影像一律不动，记录追加进 remark。
+     */
+    public void applyCorrectEntry(Long invoiceId, BigDecimal netAmount, BigDecimal taxAmount,
+                                  BigDecimal amount, String reason) {
         if (reason == null || reason.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "更正原因必填");
         }
@@ -1270,13 +1320,17 @@ public class InvoiceService {
                                        String invoiceNo, String invoiceCode, String sellerName,
                                        String invoiceDateFrom, String invoiceDateTo,
                                        String scanDateFrom, String scanDateTo, String billNo,
-                                       String verifyStatus, String certifyStatus, String direction) {
+                                       String verifyStatus, String certifyStatus, String direction,
+                                       String medium) {
         LambdaQueryWrapper<InvInvoice> qw = new LambdaQueryWrapper<>();
         // 方向筛选。INPUT 需含 direction 列为 NULL 的历史行（DDL 前旧链路），OUTPUT 精确等值。
         if ("INPUT".equalsIgnoreCase(direction)) {
             qw.ne(InvInvoice::getDirection, "OUTPUT");
         } else if ("OUTPUT".equalsIgnoreCase(direction)) {
             qw.eq(InvInvoice::getDirection, "OUTPUT");
+        }
+        if (medium != null && !medium.isBlank()) {
+            qw.eq(InvInvoice::getMedium, medium.trim().toUpperCase());
         }
         if (keyword != null && !keyword.isBlank()) {
             qw.and(w -> w.like(InvInvoice::getInvoiceNo, keyword)
@@ -1322,5 +1376,329 @@ public class InvoiceService {
         qw.orderByDesc(InvInvoice::getId);
         Page<InvInvoice> p = invInvoiceMapper.selectPage(Page.of(pageNum, pageSize), qw);
         return PageResult.of(p.getRecords(), p.getTotal(), pageNum, pageSize);
+    }
+
+    /**
+     * 实物发票台账登记/维护：介质（PAPER纸质/DIGITAL数电）＋认证抵扣到期日＋保管状态备注。
+     * 到期日可空（数电票无纸质保管到期概念）；清空到期日必须显式 set null——
+     * MyBatis-Plus NOT_NULL 更新策略会跳过实体 null 字段（同 cancelCertify 的教训）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void registerPhysical(Long invoiceId, String medium, String expireDate, String remark) {
+        InvInvoice inv = requireInvoice(invoiceId);
+        String m = medium == null ? "" : medium.trim().toUpperCase();
+        if (!"PAPER".equals(m) && !"DIGITAL".equals(m)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "发票介质须为 PAPER（纸质）或 DIGITAL（数电）");
+        }
+        LocalDate exp = null;
+        if (expireDate != null && !expireDate.isBlank()) {
+            try {
+                exp = LocalDate.parse(expireDate.trim());
+            } catch (Exception e) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "到期日格式不正确：" + expireDate + "（应为 yyyy-MM-dd）");
+            }
+        }
+        LambdaUpdateWrapper<InvInvoice> uw = new LambdaUpdateWrapper<InvInvoice>()
+                .set(InvInvoice::getMedium, m)
+                .set(InvInvoice::getExpireDate, exp)
+                .eq(InvInvoice::getId, invoiceId);
+        if (remark != null && !remark.isBlank()) {
+            // 保管备注追加留痕（remark 还承载作废/红冲原因，不能整段覆盖）
+            uw.set(InvInvoice::getRemark, appendRemark(inv.getRemark(), "【保管】" + remark.trim()));
+        }
+        invInvoiceMapper.update(null, uw);
+    }
+
+    // ------------------------------------------------------------------
+    // 批量自动匹配（容差维度与三单匹配共用 md_match_tolerance，不另立配置表）
+    // ------------------------------------------------------------------
+
+    /** 单次自动匹配的发票上限：防一次点击把全池发票×全量单据跑成笛卡尔长事务 */
+    private static final int AUTO_MATCH_INVOICE_LIMIT = 200;
+    /** 候选单据窗口上限（与 bindableBills 同一组织/状态规则，取最近 N 张） */
+    private static final int AUTO_MATCH_BILL_LIMIT = 500;
+
+    /**
+     * 批量自动匹配：对未勾稽进项发票按容差规则筛候选单据，唯一命中自动勾稽（复用 bindToBill 全部守卫），
+     * 多命中入待确认清单（不自动绑），零命中给出逐单落选原因。
+     *
+     * <p>维度：①金额（PAY_VS_INVOICE，票剩余面额 vs 单据发票缺口）；②税务大类数（INVOICE_TAX_CATEGORY，
+     * 双方明细行不同税率档数差）；③同税率金额（INVOICE_SAME_RATE_AMOUNT，同税率档不含税金额差）。
+     * ②③在任一侧缺明细行/税率数据时跳过（不臆造数据判负）。无容差配置＝0 严格匹配（与三单匹配同语义）。</p>
+     *
+     * <p>事务落在本入口：内部 this.bindToBill 为自调用（不过代理），加入外层同一事务，
+     * 单票失败仅该票记 ERROR，不影响其他票已完成的勾稽。</p>
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> autoMatch(List<Long> invoiceIds, String billType) {
+        // 1) 选票：指定 id 优先；否则取未占用的正常进项蓝票（is_used 历史行可能为 NULL）
+        LambdaQueryWrapper<InvInvoice> iq = new LambdaQueryWrapper<InvInvoice>()
+                .eq(InvInvoice::getStatus, "NORMAL")
+                .ne(InvInvoice::getInvoiceNature, "RED");
+        if (invoiceIds != null && !invoiceIds.isEmpty()) {
+            iq.in(InvInvoice::getId, invoiceIds);
+        } else {
+            iq.and(w -> w.isNull(InvInvoice::getIsUsed).or().eq(InvInvoice::getIsUsed, 0));
+        }
+        Long scopeC = orgGuard.enforceCompany();
+        if (scopeC != null) {
+            iq.eq(InvInvoice::getCompanyId, scopeC);
+        }
+        iq.orderByDesc(InvInvoice::getId).last("LIMIT " + AUTO_MATCH_INVOICE_LIMIT);
+        List<InvInvoice> invoices = invInvoiceMapper.selectList(iq).stream()
+                .filter(inv -> !isOutputInvoice(inv))
+                .collect(Collectors.toList());
+
+        // 2) 候选单据：与 bindableBills 同一组织/死单排除规则
+        final Long self = UserContext.get() == null ? null : UserContext.get().getUserId();
+        LambdaQueryWrapper<ExpBill> bq = new LambdaQueryWrapper<>();
+        if (scopeC != null) {
+            bq.and(w -> {
+                w.eq(ExpBill::getCompanyId, scopeC).or().isNull(ExpBill::getCompanyId);
+                if (self != null) {
+                    w.or().eq(ExpBill::getApplyUserId, self);
+                }
+            });
+        }
+        if (billType != null && !billType.isBlank()) {
+            bq.eq(ExpBill::getBillType, billType.trim());
+        }
+        bq.notIn(ExpBill::getStatus, BIND_DEAD_BILL_STATUS);
+        bq.orderByDesc(ExpBill::getId).last("LIMIT " + AUTO_MATCH_BILL_LIMIT);
+        List<ExpBill> bills = expBillMapper.selectList(bq);
+
+        // 已勾稽占用合计（一次 in 查询），自动绑成功后就地累加，后续发票看到最新缺口
+        Map<Long, BigDecimal> boundByBill = new HashMap<>();
+        if (!bills.isEmpty()) {
+            List<Long> billIds = bills.stream().map(ExpBill::getId).collect(Collectors.toList());
+            for (InvBillInvoice link : invBillInvoiceMapper.selectList(
+                    new LambdaQueryWrapper<InvBillInvoice>().in(InvBillInvoice::getBillId, billIds))) {
+                boundByBill.merge(link.getBillId(), nzAmt(link.getAmount()), BigDecimal::add);
+            }
+        }
+        // 单据明细行税率档（一次 in 查询按单分组）
+        Map<Long, List<ExpBillLine>> billLines = new HashMap<>();
+        if (!bills.isEmpty()) {
+            List<Long> billIds = bills.stream().map(ExpBill::getId).collect(Collectors.toList());
+            for (ExpBillLine line : expBillLineMapper.selectList(
+                    new LambdaQueryWrapper<ExpBillLine>().in(ExpBillLine::getBillId, billIds))) {
+                billLines.computeIfAbsent(line.getBillId(), k -> new ArrayList<>()).add(line);
+            }
+        }
+        // 容差配置一次取回（三个维度），解析语义与 ThreeWayMatchService 相同：特异性优先＋生效窗口
+        Map<String, List<MdMatchTolerance>> tolByDim = loadTolerances(
+                List.of("PAY_VS_INVOICE", "INVOICE_TAX_CATEGORY", "INVOICE_SAME_RATE_AMOUNT"));
+
+        int matched = 0, pending = 0, rejected = 0;
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (InvInvoice inv : invoices) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("invoiceId", inv.getId());
+            item.put("invoiceNo", inv.getInvoiceNo());
+            item.put("invoiceCode", inv.getInvoiceCode());
+            item.put("amount", inv.getAmount());
+            items.add(item);
+            try {
+                BigDecimal remain = remainingAmount(inv.getId());
+                if (remain.signum() <= 0) {
+                    item.put("result", "REJECTED");
+                    item.put("message", "发票无剩余可用面额（已被占用或金额为空）");
+                    rejected++;
+                    continue;
+                }
+                Map<BigDecimal, BigDecimal> invRateNet = invoiceRateNetMap(inv.getId());
+                List<Map<String, Object>> hits = new ArrayList<>();
+                List<Map<String, Object>> misses = new ArrayList<>();
+                for (ExpBill bill : bills) {
+                    BigDecimal bound = boundByBill.getOrDefault(bill.getId(), BigDecimal.ZERO);
+                    BigDecimal pay = bill.getApprovedPayAmount() != null
+                            ? bill.getApprovedPayAmount() : nzAmt(bill.getTotalAmount());
+                    BigDecimal gap = pay.subtract(bound);
+                    if (gap.signum() <= 0) {
+                        continue; // 缺口已补满的单据不是候选，不记落选原因
+                    }
+                    String why = matchRejectReason(remain, invRateNet, bill, gap,
+                            billLines.getOrDefault(bill.getId(), List.of()), tolByDim);
+                    Map<String, Object> cand = new LinkedHashMap<>();
+                    cand.put("billId", bill.getId());
+                    cand.put("billNo", bill.getBillNo());
+                    cand.put("title", bill.getTitle());
+                    cand.put("invoiceGap", gap);
+                    if (why == null) {
+                        hits.add(cand);
+                    } else {
+                        cand.put("reason", why);
+                        misses.add(cand);
+                    }
+                }
+                if (hits.size() == 1) {
+                    Map<String, Object> hit = hits.get(0);
+                    Long billId = (Long) hit.get("billId");
+                    BigDecimal gap = (BigDecimal) hit.get("invoiceGap");
+                    BigDecimal bindAmount = remain.min(gap);
+                    bindToBill(billId, null, inv.getId(), bindAmount);
+                    boundByBill.merge(billId, bindAmount, BigDecimal::add);
+                    item.put("result", "MATCHED");
+                    item.put("billId", billId);
+                    item.put("billNo", hit.get("billNo"));
+                    item.put("bindAmount", bindAmount);
+                    item.put("message", "唯一命中，已自动勾稽");
+                    matched++;
+                } else if (hits.size() > 1) {
+                    item.put("result", "PENDING");
+                    item.put("candidates", hits);
+                    item.put("message", "命中 " + hits.size() + " 张候选单据，请人工确认后勾稽（未自动绑定）");
+                    pending++;
+                } else {
+                    item.put("result", "REJECTED");
+                    item.put("candidates", misses.size() > 10 ? misses.subList(0, 10) : misses);
+                    item.put("message", misses.isEmpty() ? "无发票缺口大于 0 的候选单据" : "候选单据均未通过容差校验");
+                    rejected++;
+                }
+            } catch (Exception ex) {
+                item.put("result", "ERROR");
+                item.put("message", ex.getMessage() == null ? "处理异常" : ex.getMessage());
+                rejected++;
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("matched", matched);
+        result.put("pending", pending);
+        result.put("rejected", rejected);
+        result.put("items", items);
+        return result;
+    }
+
+    /** 逐单校验：返回 null＝命中；否则返回落选原因（金额→税务大类→同税率金额，短路报告首因） */
+    private String matchRejectReason(BigDecimal remain, Map<BigDecimal, BigDecimal> invRateNet,
+                                     ExpBill bill, BigDecimal gap, List<ExpBillLine> lines,
+                                     Map<String, List<MdMatchTolerance>> tolByDim) {
+        Long companyId = bill.getCompanyId();
+        // ① 金额维度：票剩余面额 vs 单据发票缺口
+        BigDecimal amountTol = toleranceOf(tolByDim.get("PAY_VS_INVOICE"), gap, companyId);
+        BigDecimal diff = remain.subtract(gap).abs();
+        if (diff.compareTo(amountTol) > 0) {
+            return "金额差 " + diff + " 超出容差 " + amountTol + "（票面剩余 " + remain + " / 单据缺口 " + gap + "）";
+        }
+        // ②③ 税率维度：任一侧缺明细行税率数据时跳过（存量票/单可能无明细行，不臆造判负）
+        Map<BigDecimal, BigDecimal> billRateNet = billRateNetMap(lines);
+        if (invRateNet.isEmpty() || billRateNet.isEmpty()) {
+            return null;
+        }
+        BigDecimal catTol = toleranceOf(tolByDim.get("INVOICE_TAX_CATEGORY"),
+                BigDecimal.valueOf(billRateNet.size()), companyId);
+        BigDecimal catDiff = BigDecimal.valueOf(Math.abs(invRateNet.size() - billRateNet.size()));
+        if (catDiff.compareTo(catTol) > 0) {
+            return "税务大类数差 " + catDiff + " 超出容差 " + catTol
+                    + "（发票 " + invRateNet.size() + " 档 / 单据 " + billRateNet.size() + " 档）";
+        }
+        Set<BigDecimal> shared = new HashSet<>(invRateNet.keySet());
+        shared.retainAll(billRateNet.keySet());
+        if (shared.isEmpty()) {
+            return "发票与单据无相同税率档（发票 " + rateText(invRateNet) + " / 单据 " + rateText(billRateNet) + "）";
+        }
+        for (BigDecimal rate : new TreeMap<>(invRateNet).keySet()) {
+            if (!shared.contains(rate)) {
+                continue;
+            }
+            BigDecimal billNet = billRateNet.get(rate);
+            BigDecimal tol = toleranceOf(tolByDim.get("INVOICE_SAME_RATE_AMOUNT"), billNet, companyId);
+            BigDecimal d = invRateNet.get(rate).subtract(billNet).abs();
+            if (d.compareTo(tol) > 0) {
+                return "税率 " + rateText(rate) + " 档金额差 " + d + " 超出容差 " + tol
+                        + "（发票 " + invRateNet.get(rate) + " / 单据 " + billNet + "）";
+            }
+        }
+        return null;
+    }
+
+    /** 发票明细行：税率档 → 不含税金额合计（amount−taxAmount；无税率行不计入） */
+    private Map<BigDecimal, BigDecimal> invoiceRateNetMap(Long invoiceId) {
+        Map<BigDecimal, BigDecimal> map = new TreeMap<>();
+        for (InvInvoiceLine line : invInvoiceLineMapper.selectList(
+                new LambdaQueryWrapper<InvInvoiceLine>().eq(InvInvoiceLine::getInvoiceId, invoiceId))) {
+            BigDecimal rate = normalizeRate(line.getTaxRate());
+            if (rate == null) {
+                continue;
+            }
+            map.merge(rate, nzAmt(line.getAmount()).subtract(nzAmt(line.getTaxAmount())), BigDecimal::add);
+        }
+        return map;
+    }
+
+    /** 单据明细行：税率档 → 不含税金额合计（netAmount 优先，退回 amount−taxAmount） */
+    private Map<BigDecimal, BigDecimal> billRateNetMap(List<ExpBillLine> lines) {
+        Map<BigDecimal, BigDecimal> map = new TreeMap<>();
+        for (ExpBillLine line : lines) {
+            BigDecimal rate = normalizeRate(line.getTaxRate());
+            if (rate == null) {
+                continue;
+            }
+            BigDecimal net = line.getNetAmount() != null
+                    ? line.getNetAmount() : nzAmt(line.getAmount()).subtract(nzAmt(line.getTaxAmount()));
+            map.merge(rate, net, BigDecimal::add);
+        }
+        return map;
+    }
+
+    /** 税率归一：13 与 0.13 两种存法统一为小数档（>1 视为百分数），null/负数不计档 */
+    private static BigDecimal normalizeRate(BigDecimal rate) {
+        if (rate == null || rate.signum() < 0) {
+            return null;
+        }
+        BigDecimal r = rate.compareTo(BigDecimal.ONE) > 0
+                ? rate.divide(new BigDecimal("100"), 6, RoundingMode.HALF_UP) : rate;
+        return r.stripTrailingZeros();
+    }
+
+    private static String rateText(BigDecimal rate) {
+        return rate.multiply(new BigDecimal("100")).stripTrailingZeros().toPlainString() + "%";
+    }
+
+    private static String rateText(Map<BigDecimal, BigDecimal> map) {
+        return map.keySet().stream().map(InvoiceService::rateText).collect(Collectors.joining("/"));
+    }
+
+    /** 一次取回指定维度的全部容差配置（租户拦截器自动隔离） */
+    private Map<String, List<MdMatchTolerance>> loadTolerances(List<String> dimensions) {
+        Map<String, List<MdMatchTolerance>> map = new HashMap<>();
+        for (MdMatchTolerance t : mdMatchToleranceMapper.selectList(
+                new LambdaQueryWrapper<MdMatchTolerance>().in(MdMatchTolerance::getDimensionCode, dimensions))) {
+            map.computeIfAbsent(t.getDimensionCode(), k -> new ArrayList<>()).add(t);
+        }
+        return map;
+    }
+
+    /**
+     * 容差解析与计算：与 ThreeWayMatchService 同一语义（公司特异性优先＋生效窗口；
+     * PERCENT=base×value/100，FIXED=value；无配置＝0 严格）。发票侧无供应商 id，只按公司维度解析。
+     */
+    private static BigDecimal toleranceOf(List<MdMatchTolerance> configs, BigDecimal base, Long companyId) {
+        if (configs == null || configs.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        LocalDate today = LocalDate.now();
+        MdMatchTolerance best = null;
+        int bestScore = -1;
+        for (MdMatchTolerance t : configs) {
+            if (t.getCompanyId() != null && !t.getCompanyId().equals(companyId)) {
+                continue;
+            }
+            if (t.getEffectDate() != null && t.getEffectDate().isAfter(today)) continue;
+            if (t.getExpireDate() != null && t.getExpireDate().isBefore(today)) continue;
+            int score = t.getCompanyId() != null ? 2 : 0;
+            if (score > bestScore) {
+                best = t;
+                bestScore = score;
+            }
+        }
+        if (best == null || best.getToleranceValue() == null) {
+            return BigDecimal.ZERO;
+        }
+        if ("FIXED".equalsIgnoreCase(best.getToleranceType())) {
+            return best.getToleranceValue();
+        }
+        BigDecimal b = base == null ? BigDecimal.ZERO : base;
+        return b.multiply(best.getToleranceValue()).divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
     }
 }

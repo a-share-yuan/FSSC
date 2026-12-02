@@ -117,8 +117,10 @@ public class SharedOpsController {
 
     // 质检管理
 
+    // 权限码与前端 SharingQuality.vue（v-permission="op:quality:*"）及菜单 105/106/3255-3257 对齐；
+    // 原 gl:quality:* 是另一套重复菜单（3429/3430），只有少数角色持有，导致「新增质检」按钮/接口错配。
     @RequiresFeature("FSSC_SHARED")
-    @RequiresPerm("gl:quality:list")
+    @RequiresPerm("op:quality:list")
     @GetMapping("/quality/page")
     public Result<PageResult<OpQuality>> qualityPage(
             PageQuery query,
@@ -129,7 +131,7 @@ public class SharedOpsController {
     }
 
     @RequiresFeature("FSSC_SHARED")
-    @RequiresPerm("gl:quality:create")
+    @RequiresPerm("op:quality:create")
     @OperLog(module = "QUALITY_CHECK", operType = "INSERT", desc = "创建质检记录")
     @PostMapping("/quality")
     public Result<Long> createQuality(@RequestBody OpQuality record) {

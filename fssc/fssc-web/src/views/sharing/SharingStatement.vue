@@ -16,6 +16,7 @@
             <el-upload :show-file-list="false" :before-upload="handleImport" accept=".csv">
               <el-button type="primary" size="small">{{ $t('sharing.statement.btnImport') }}</el-button>
             </el-upload>
+            <el-button size="small" @click="openAdd">{{ $t('sharing.statement.btnAdd') }}</el-button>
             <el-button size="small" @click="downloadTemplate">{{ $t('sharing.statement.btnTemplate') }}</el-button>
             <el-button size="small" @click="doExport">{{ $t('sharing.common.btnExportCsv') }}</el-button>
             <el-button size="small" @click="load">{{ $t('common.refresh') }}</el-button>
@@ -92,6 +93,51 @@
         @size-change="load" @current-change="load"
       />
     </el-card>
+
+    <!-- 手工登记流水（无银企接口的小账户）：复用 JSON 版导入端点，与 CSV 同校验 -->
+    <el-dialog v-model="addDlg" :title="t('sharing.statement.btnAdd')" width="580px" append-to-body>
+      <el-form :model="addForm" label-width="100px" size="small">
+        <el-form-item :label="t('sharing.statement.labAddAccount')" required>
+          <el-select v-model="addForm.bankAccountId" filterable style="width:100%"
+                     :placeholder="t('sharing.statement.phImportAccount')" @visible-change="(v) => v && ensureBankOptions()">
+            <el-option v-for="a in bankOptions" :key="a.id"
+                       :label="a.accountName + ' / ' + a.bankAccount" :value="a.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('sharing.statement.labTransDate')" required>
+          <el-date-picker v-model="addForm.transDate" type="datetime" format="YYYY-MM-DD HH:mm"
+                          value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="t('sharing.statement.labTransType')" required>
+          <el-radio-group v-model="addForm.transType">
+            <el-radio value="CREDIT">{{ t('sharing.statement.optCredit') }}</el-radio>
+            <el-radio value="DEBIT">{{ t('sharing.statement.optDebit') }}</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item :label="t('field.amount')" required>
+          <el-input-number v-model="addForm.amount" :min="0" :precision="2" :controls="false" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="t('sharing.statement.labBalance')">
+          <el-input-number v-model="addForm.balance" :precision="2" :controls="false" style="width:100%" />
+        </el-form-item>
+        <el-form-item :label="t('sharing.statement.labOppName')">
+          <el-input v-model="addForm.oppositeName" maxlength="100" />
+        </el-form-item>
+        <el-form-item :label="t('sharing.statement.labOppAccount')">
+          <el-input v-model="addForm.oppositeAccount" maxlength="50" />
+        </el-form-item>
+        <el-form-item :label="t('sharing.statement.phBankSerial')">
+          <el-input v-model="addForm.bankSerial" maxlength="50" />
+        </el-form-item>
+        <el-form-item :label="t('field.summary')">
+          <el-input v-model="addForm.summary" maxlength="200" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="addDlg = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="addSaving" @click="submitAdd">{{ t('common.confirm') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 <BillTraceDrawer v-model="traceVisible" :bill-id="traceBillId" />
 </template>
@@ -191,6 +237,54 @@ async function handleImport(file) {
     ElMessage.error(e.message)
   }
   return false
+}
+
+const addDlg = ref(false)
+const addSaving = ref(false)
+const addForm = reactive({
+  bankAccountId: null, transDate: '', transType: 'CREDIT', amount: null,
+  balance: null, oppositeName: '', oppositeAccount: '', bankSerial: '', summary: '',
+})
+
+function openAdd() {
+  Object.assign(addForm, {
+    bankAccountId: importBankAccountId.value, transDate: '', transType: 'CREDIT', amount: null,
+    balance: null, oppositeName: '', oppositeAccount: '', bankSerial: '', summary: '',
+  })
+  addDlg.value = true
+  ensureBankOptions()
+}
+
+async function submitAdd() {
+  if (!addForm.bankAccountId || !addForm.transDate || !addForm.transType || !addForm.amount) {
+    ElMessage.warning(t('sharing.statement.warnAddRequired'))
+    return
+  }
+  const acct = (bankOptions.value || []).find((a) => a.id === addForm.bankAccountId)
+  addSaving.value = true
+  try {
+    await opApi.statementCreate({
+      companyId: acct?.companyId,
+      bankAccountId: addForm.bankAccountId,
+      transDate: addForm.transDate,
+      transType: addForm.transType,
+      amount: addForm.amount,
+      balance: addForm.balance,
+      oppositeName: addForm.oppositeName || null,
+      oppositeAccount: addForm.oppositeAccount || null,
+      bankSerial: addForm.bankSerial || null,
+      summary: addForm.summary || null,
+      reconStatus: 'UNRECON',
+      slipStatus: 'NONE',
+    })
+    ElMessage.success(t('sharing.statement.msgAddOk'))
+    addDlg.value = false
+    await load()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    addSaving.value = false
+  }
 }
 
 function downloadTemplate() {

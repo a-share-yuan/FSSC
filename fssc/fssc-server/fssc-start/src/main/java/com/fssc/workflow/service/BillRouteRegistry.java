@@ -176,7 +176,23 @@ public final class BillRouteRegistry {
             Map.entry("op_archive", "会计档案"),
             Map.entry("archive_access_log", "档案借阅"),
             Map.entry("archive_destroy_approval", "档案销毁"),
-            Map.entry("md_bank_account", "银行账户")
+            Map.entry("md_bank_account", "银行账户"),
+            // —— 2026-11-20 全量补键：以下业务表此前无域名标签，工作台/全链路追溯会把
+            //    bizType 原样显示成 INV_CHANGE、COST_SHARE 之类的英文码。
+            Map.entry("tr_transfer", "资金调拨"),
+            Map.entry("tr_credit_bill", "票据"),
+            Map.entry("tr_bill_settle", "票据结算"),
+            Map.entry("tr_fund_plan", "资金计划"),
+            Map.entry("ar_claim", "AR 服务申请"),
+            Map.entry("inv_change_request", "发票变更申请"),
+            Map.entry("inv_handover", "发票交接单"),
+            Map.entry("exp_cost_share", "费用分摊单"),
+            Map.entry("gl_inter_apply", "内部往来申请"),
+            Map.entry("dispatch_task", "单据流转"),
+            Map.entry("crm_customer", "客户主数据"),
+            Map.entry("md_supplier", "供应商主数据"),
+            Map.entry("md_inventory", "存货主数据"),
+            Map.entry("biz_form_bill", "自定义单据")
     );
 
     /** 该表的台账页；null＝没有可跳转的台账页（前端只给"详情/无操作"，不给死链）。 */
@@ -288,6 +304,9 @@ public final class BillRouteRegistry {
 
             // —— 总账域 ——
             Map.entry("GL_OFFSET", f("gl_inter_offset", "offset_no", "amount", "offset_no", "gl_inter_offset")),
+            // 内部往来申请：companyTable 必登 —— 「财务经理」是 COMPANY 域角色，公司归属只能由单据表解析，
+            // 否则第二节取人落空（提示「本单据未挂公司维度」）。
+            Map.entry("GL_INTER_APPLY", f("gl_inter_apply", "apply_no", "amount", "reason", "gl_inter_apply")),
             Map.entry("GL_MONTH_CLOSE", f("gl_month_close", "close_no", "diff", "result_msg", "gl_month_close")),
             Map.entry("GL_MERGE", f("gl_consolidate", "report_no", null, "report_no", "gl_consolidate")),
             Map.entry("GL_SHARED_MASTER", f("gl_shared_master", "req_no", null, "req_no", "gl_shared_master")),
@@ -314,13 +333,17 @@ public final class BillRouteRegistry {
 
             // —— 档案四链（这四张表既无 company_id 也无 create_by ⇒ COMPANY 范围角色不可用）——
             Map.entry("FM_ARCHIVE", f("op_archive", "archive_no", null, "title", "op_archive")),
-            Map.entry("FM_BORROW", f("archive_access_log", null, null, "access_reason", "archive_access_log")),
+            Map.entry("FM_BORROW", f("archive_access_log", "access_no", null, "access_reason", "archive_access_log")),
             Map.entry("FM_DOC_FLOW", f("dispatch_task", "task_code", "amount", "task_code", "dispatch_task")),
             Map.entry("FM_DESTROY", f("archive_destroy_approval", "destroy_code", null, "destroy_reason", "archive_destroy_approval")),
 
             // —— 主数据（无 company_id，公司按 create_by 建单人归属；不参与待办回填）——
             Map.entry("CUSTOMER_MAINT", companyOnly("crm_customer")),
             Map.entry("SUPPLIER_ADD", companyOnly("md_supplier")),
+
+            // —— 发票单证（变更/交接）：companyTable 必登，COMPANY 域节点（财务经理）按本表解析公司归属 ——
+            Map.entry("INV_CHANGE", f("inv_change_request", "change_no", "new_amount", "reason", "inv_change_request")),
+            Map.entry("INV_HANDOVER", f("inv_handover", "handover_no", null, "remark", "inv_handover")),
 
             // —— 发票匹配 ——
             // 起流单号映射（facade）里原本就有这两型，待办回填却缺行 ⇒ fillTable 曾是 null。
@@ -333,6 +356,8 @@ public final class BillRouteRegistry {
             Map.entry("PTP03", f("exp_bill", "bill_no", "total_amount", "title", null)),
 
             // —— 费用报销族（exp_bill；带 EXP_ 前缀的运行期真值同样落这张表）——
+            // 独立费用分摊单：公司归属取 exp_cost_share.company_id（COMPANY 域节点取人依赖）
+            Map.entry("COST_SHARE", f("exp_cost_share", "share_no", "total_amount", "reason", "exp_cost_share")),
             Map.entry("CLAIM", f("exp_bill", "bill_no", "total_amount", "title", "exp_bill")),
             Map.entry("CLAIM_TRAVEL", f("exp_bill", "bill_no", "total_amount", "title", "exp_bill")),
             Map.entry("LOAN", f("exp_bill", "bill_no", "total_amount", "title", "exp_bill")),

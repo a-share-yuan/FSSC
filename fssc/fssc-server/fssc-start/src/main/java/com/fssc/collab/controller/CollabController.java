@@ -316,10 +316,9 @@ public class CollabController {
     @GetMapping("/freeze-status")
     public Result<Map<String, Object>> freezeStatus(@RequestParam(required = false) Long companyId,
                                                     @RequestParam(required = false) String period) {
-        Long cid = companyId != null ? companyId : UserContext.requireCompanyId();
-        boolean frozen = apMonthCloseService.isFrozen(cid, period);
+        boolean frozen = apMonthCloseService.isFrozen(companyId == null ? 1L : companyId, period);
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("companyId", cid);
+        m.put("companyId", companyId == null ? 1L : companyId);
         m.put("period", period);
         m.put("frozen", frozen);
         m.put("rule", frozen ? "关账期间禁止发送数据至外部财务系统产生凭证" : "数据交互正常");

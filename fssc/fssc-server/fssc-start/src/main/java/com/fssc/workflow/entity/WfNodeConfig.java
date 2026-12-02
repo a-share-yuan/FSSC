@@ -150,4 +150,13 @@ public class WfNodeConfig extends TenantAuditBase {
      * （凭证复核↔制证）；新增组只需在同一 model 的两行上写同一个组名。
      */
     private String serialExclusiveGroup;
+
+    /**
+     * OPT-29 节点类型：{@code APPROVE}（默认，普通审批）/ {@code SCAN}（扫描确认节点）。
+     *
+     * <p><b>纯元数据</b>：引擎流转不读本列（complete/approve 主链路零改动），
+     * 仅供扫描工作台筛出「扫描确认」待办，并在扫描确认接口做「先有影像再放行」的闸口校验。
+     * NULL 视同 APPROVE，历史行行为零变化。
+     */
+    private String nodeType;
 }

@@ -1,6 +1,6 @@
 -- ============================================================================
 -- V1.4.25 批次 2 · 费用报销族（第一刀）配置落位：扫描作业 POOL + §5.9 超时矩阵补做 + 灰度白名单扩族
--- 依据：财务共享流程全面优化方案_20260922.md §5.1（扫描=段2 作业抢单、齐套）、§5.9 超时矩阵、
+-- 依据：财务共享流程全面优化方案_20260922.md §5.1（扫描=段2 作业抢单、齐套门禁）、§5.9 超时矩阵、
 --       用户 2026-09-22「认可，开始批次 2」。
 -- 顺序纪律：本脚本是"改配置"，与"改 XML"（三链 publish，已于 17:44~17:47 完成并留 diff）**分成两步**，不混在一次动作里。
 -- 前置实测（2026-09-22 17:50 只读盘点）：
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS wf_node_config_bak_v1425_20260922 AS
 CREATE TABLE IF NOT EXISTS sys_config_bak_v1425_20260922 AS
   SELECT * FROM sys_config WHERE config_key = 'approve.pick_mode.models';
 
--- ---------- 1. §5.1 扫描作业改抢单（POOL），成为影像齐套 ----------
+-- ---------- 1. §5.1 扫描作业改抢单（POOL），成为影像齐套门禁 ----------
 UPDATE wf_node_config
    SET handling_mode = 'POOL'
  WHERE del_flag = 0 AND model_key IN ('CLAIM','CLAIM_TRAVEL','SETTLE')

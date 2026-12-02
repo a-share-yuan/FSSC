@@ -2,7 +2,6 @@ package com.fssc.system.service;
 
 import com.fssc.common.core.ErrorCode;
 import com.fssc.common.exception.BizException;
-import com.fssc.framework.security.UserContext;
 import com.fssc.framework.tenant.TenantContext;
 import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
@@ -24,12 +23,7 @@ public class PeriodLockService {
     private final ConfigService configService;
 
     private static String key(Long companyId, String period) {
-        return KEY_PREFIX + resolveCompanyId(companyId) + "." + period;
-    }
-
-    /** 缺省公司取当前登录人的纳税主体，不再回退公司 1（否则会读写到 1 号主体的锁）。 */
-    private static Long resolveCompanyId(Long companyId) {
-        return companyId != null ? companyId : UserContext.requireCompanyId();
+        return KEY_PREFIX + (companyId == null ? 1L : companyId) + "." + period;
     }
 
     /** 账期是否已锁定：月结关账置 1。 */
@@ -45,9 +39,8 @@ public class PeriodLockService {
         if (period == null || period.isBlank()) {
             return;
         }
-        Long cid = resolveCompanyId(companyId);
-        configService.setValue(key(cid, period), "1",
-                "账期锁定-公司" + cid + " " + period);
+        configService.setValue(key(companyId, period), "1",
+                "账期锁定-公司" + (companyId == null ? 1L : companyId) + " " + period);
     }
 
     /** 解锁账期（月结单作废/重开场景预留）。 */
@@ -55,9 +48,8 @@ public class PeriodLockService {
         if (period == null || period.isBlank()) {
             return;
         }
-        Long cid = resolveCompanyId(companyId);
-        configService.setValue(key(cid, period), "0",
-                "账期锁定-公司" + cid + " " + period);
+        configService.setValue(key(companyId, period), "0",
+                "账期锁定-公司" + (companyId == null ? 1L : companyId) + " " + period);
     }
 
     /** 账期锁定校验（蓝图规则6.5）：已锁定则抛业务异常。period 形如 yyyy-MM。 */

@@ -32,6 +32,16 @@
       </div>
     </div>
 
+    <!-- 期间没有关账检查清单/月结单时不显示成「全 0 正常」，直接说明去哪生成 -->
+    <el-alert
+      v-if="boardEmptyHint"
+      :title="boardEmptyHint"
+      type="info"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 10px"
+    />
+
     <!-- 进度概览卡片 -->
     <div class="overview-cards">
       <div class="overview-card" v-for="card in overviewStats" :key="card.label">
@@ -192,6 +202,8 @@ const periods = ref([])
 const modules = ref([])
 const tasks = ref([])
 const taskFilter = ref('all')
+/** 期间没有清单/月结单时的说明（避免「全 0」被读成「本期没有月结工作」） */
+const boardEmptyHint = ref('')
 
 const overviewStats = computed(() => {
   const total = tasks.value.length
@@ -367,11 +379,12 @@ async function loadData() {
   const period = selectedPeriod.value
   if (!period) return
   try {
-    // 从月结查询页获取真实任务数据
-    // 注：本页已被 canView(gl:monthclose:list) 门控，能进页面者必持该码，
-    // 故此调用不会产生"缺少权限"噪音；若因网络失败弹提示属正常反馈，不需要 silent。
-    const res = await glexApi.monthClosePage(1, 200, period)
-    const list = res.list || res.records || []
+    // 任务源＝逐项关账检查清单（9 项）＋当期月结单，粒度与看板一致。
+    // 原实现取「月结单分页」（gl_month_close）：那是「一公司一期间一行」的审批单，
+    // 没有月结单的期间看板就恒为 0（G16.1 记的「2026-11 全 0」正是此因，
+    // 同期 gl_close_check_item 其实有 9 项可查）。
+    const res = await glexApi.monthEndBoard(period)
+    const list = Array.isArray(res) ? res : (res?.list || res?.records || [])
     // 按 moduleName 聚合
     const modMap = {}
     const taskList = list.map((item, idx) => {
@@ -391,10 +404,16 @@ async function loadData() {
         planDate: planDate || '',
         actualDate: item.actualDate || item.closeDate || '',
         status: isOverdue ? 'overdue' : st,
-        rawId: item.id,
+        // 只有月结单（mc-*）能回写成「结账」；检查项是 chk-*，勾项要走总账›月结页的清单，
+        // 这里不给 rawId，避免看板按 id 去调月结接口把检查项当单据。
+        rawId: /^\d+$/.test(String(item.id || '')) ? item.id : null,
         period,
       }
     })
+    // 期间无清单时给明确说明，不让「全 0」被读成「本期没有月结工作」
+    boardEmptyHint.value = taskList.length
+      ? ''
+      : t('sharing.monthEnd.hintNoChecklist', { v1: period })
     // 补充流程实例数据作为参考（在途审批也属于月结任务范畴）
     // 可选增强：无 wf:instance:list 时整体跳过（不发请求）；有权限时传 silent
     // —— 原实现用 try/catch 兜底，但提示来自 api.js 响应拦截器，catch 吞不掉。
@@ -430,6 +449,7 @@ async function loadData() {
     // API 不可达时使用空数据而非随机数
     modules.value = []
     tasks.value = []
+    boardEmptyHint.value = ''
   }
   nextTick(() => { renderStatusChart(); renderTimelineChart() })
 }

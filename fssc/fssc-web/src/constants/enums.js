@@ -58,7 +58,20 @@ export const BIZ_TYPE = {
   // 标签取业务单据名，不另造域分组词。
   RC_RECEIVABLE: '应收单据', SALE_RETURN: '销售退货', PUR_RETURN: '采购退货',
   // wf_event_action_config.biz_type 的引擎侧业务类型（各 1 行）：收尾动作配置页主标签回落原码，按既有 GL_* 族补全
-  GL_CHECK_DIFF: '总账勾稽差异', GL_FX_REVAL: '汇兑重估', GL_SALARY: '工资', GL_TAX: '税金',
+  GL_CHECK_DIFF: '总账勾稽差异',
+  // 2026-11-20 补键：以下编码无中文名，工作台「我发起的单据」/追溯抽屉会直显英文码
+  INV_CHANGE: '发票变更申请',
+  INV_HANDOVER: '发票交接单',
+  COST_SHARE: '费用分摊单',
+  GL_INTER_APPLY: '内部往来申请',
+  BG_ADJUST: '预算调整单',
+  BAD_DEBT: '坏账',
+  TR_SEAL_CHANGE: '银行印鉴变更',
+  MD_ASSET: '资产主数据',
+  ASSET_DEPR: '资产折旧',
+  'EER31-01': 'AR 服务申请',
+  PTP03: '发票校验人工复核',
+  GL_FX_REVAL: '汇兑重估', GL_SALARY: '工资', GL_TAX: '税金',
   // 采购订单审批（补：wf_instance.biz_type=PURCHASE_ORDER_REVIEW 有 7 行实例，字典缺键 ⇒ 联查抽屉头直接显示英文域码；
   // 该域在 wf_model 里挂的是 model_key=PTP02-02，标签取其 model_name）
   PURCHASE_ORDER_REVIEW: '采购订单审批',
@@ -284,6 +297,7 @@ export const EXT_INTERFACE_CATEGORY = {
   LINKU: 'LinkU 供应商协同', BANK: '银企直连', SMS: '短信服务',
   TAX_CERTIFY: '税务认证', TAX_DECLARE: '税务申报', GOLDEN_TAX: '金税系统',
   ERP: 'ERP 总账对接', GL_PUSH: '总账凭证推送', EKP: 'OA 审批回调', ECDS: 'ECDS 电票',
+  EXT_SYNC: '组织人员同步',
   EBS: '外部财务系统（标准）', SAP: '外部财务系统（备用一）', YONYOU: '外部财务系统（备用二）', KINGDEE: '外部财务系统（备用三）',
 }
 /** {PROVIDER}_{ACTION}＝某个 ERP 品牌的具体业务通道（见 ErpChannelResolver），拼成「品牌 动作 通道」。 */

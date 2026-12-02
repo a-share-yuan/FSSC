@@ -103,6 +103,29 @@ public class ExpenseBillController {
         return Result.success(resp);
     }
 
+    /**
+     * 借款台账明细（专页）：逐笔在贷借款＋期初导入行，带账龄分段/逾期标记/已还金额/还款记录联查。
+     * summary 始终按全量口径汇总（不受分页影响）；list 传分页参数时内存分页。
+     */
+    @RequiresPerm("exp:bill:list")
+    @GetMapping("/loan-ledger/detail")
+    public Result<Object> loanLedgerDetail(@RequestParam(required = false) Boolean onlyOverdue,
+                                           @RequestParam(required = false) Integer pageNum,
+                                           @RequestParam(required = false) Integer pageSize) {
+        Map<String, Object> data = expenseBillService.loanLedgerDetail(onlyOverdue);
+        if (pageNum != null && pageSize != null) {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> all = (List<Map<String, Object>>) data.get("list");
+            int pn = Math.max(1, pageNum);
+            int ps = Math.max(1, pageSize);
+            int from = Math.min((pn - 1) * ps, all.size());
+            int to = Math.min(from + ps, all.size());
+            data.put("list", all.subList(from, to));
+            data.put("total", all.size());
+        }
+        return Result.success(data);
+    }
+
     @RequiresPerm("exp:bill:save")
     @OperLog(module = "EXPENSE_BILL", operType = "CONVERT", desc = "事前申请转报销单")
     @PostMapping("/apply/convert/{applyId}")

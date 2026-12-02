@@ -13,7 +13,7 @@ import java.util.concurrent.locks.LockSupport;
  *       比 Thread.sleep「先抛异常再手工恢复中断位」更少样板。</li>
  * </ol>
  *
- * <p>主源码禁用 {@code Thread.sleep} 作为「假延迟」（CI  1b）；本类是有界重试的真实退避等待，
+ * <p>主源码禁用 {@code Thread.sleep} 作为「假延迟」（CI 门禁 1b）；本类是有界重试的真实退避等待，
  * 不属假延迟，且不再使用被禁 API。</p>
  */
 public final class Backoff {

@@ -29,9 +29,11 @@ import com.fssc.masterdata.service.MdCipService;
 import com.fssc.payplan.service.PlanWritebackService;
 import com.fssc.sharing.entity.OpPayBatch;
 import com.fssc.sharing.entity.OpPayBatchDetail;
+import com.fssc.sharing.entity.OpPayBatchSplit;
 import com.fssc.sharing.entity.OpVoucher;
 import com.fssc.sharing.mapper.OpPayBatchDetailMapper;
 import com.fssc.sharing.mapper.OpPayBatchMapper;
+import com.fssc.sharing.mapper.OpPayBatchSplitMapper;
 import com.fssc.bank.gateway.BankGateway;
 import com.fssc.bank.gateway.BankResult;
 import com.fssc.sharing.mapper.OpVoucherMapper;
@@ -73,9 +75,12 @@ import java.util.stream.Collectors;
 public class PayBatchService {
 
     private final OpPayBatchMapper opPayBatchMapper;
+    /** 批次拆分关系（OPT-28）：母批↔子批；子批是真实批次行，各自出证 */
+    private final OpPayBatchSplitMapper opPayBatchSplitMapper;
     private final OpPayBatchDetailMapper opPayBatchDetailMapper;
     private final ExpBillPaymentMapper expBillPaymentMapper;
     private final ExpBillMapper expBillMapper;
+    private final com.fssc.contract.mapper.ContPayRecordMapper contPayRecordMapper;
     private final MdSupplierMapper mdSupplierMapper;
     private final MdPayeeMapper mdPayeeMapper;
     private final BankGateway bankGateway;
@@ -606,12 +611,7 @@ public class PayBatchService {
             OpPayBatch b = new OpPayBatch();
             // 公司（从付款记录关联单据取）——先算出来，出账账户要按公司取默认账户，来源分类也按它判定
             ExpBill b1 = first.getBillId() == null ? null : expBillMapper.selectById(first.getBillId());
-            // 公司只认源单据真值：回退公司 1 会把别的主体的付款批次挂到 1 号主体账下，宁缺不造
-            if (b1 == null || b1.getCompanyId() == null) {
-                log.warn("自动组批跳过付款记录 id={}（源报销单缺失或未落公司，无法确定付款主体）", first.getId());
-                continue;
-            }
-            Long companyId = b1.getCompanyId();
+            Long companyId = b1 == null || b1.getCompanyId() == null ? 1L : b1.getCompanyId();
             // 溯源：单源付款（组内全部来自同一报销单）回填 source_doc_id，便于"付款批次→源单据"联查；
             // 多源（不同报销单合并付款）保持 AUTO_GROUP，不强行填单 id（批次级汇总无法单值溯源）
             boolean singleSource = e.getValue().stream().map(ExpBillPayment::getBillId)
@@ -1186,9 +1186,172 @@ public class PayBatchService {
             return "VOID_WITH_POSTED_VOUCHER";
         }
         if ("PAID".equals(batch.getStatus()) && active.isEmpty()) {
+            // 拆分母批不自己出证（凭证随子批生成），「PAID 却无凭证」判据对母批不成立
+            Long children = opPayBatchMapper.selectCount(new LambdaQueryWrapper<OpPayBatch>()
+                    .eq(OpPayBatch::getParentBatchId, batch.getId()));
+            if (children != null && children > 0) {
+                return null;
+            }
             return "PAID_WITHOUT_VOUCHER";
         }
         return null;
+    }
+
+    /**
+     * 拆分付款批次：把明细按组拆成若干子批（真实批次行），母批转 SPLIT 只汇总状态。
+     *
+     * <p>只在草稿态允许：确认（CONFIRMED）之后 TR_PAY 审批实例与批次金额已绑定，改明细等于
+     * 让审批批的和实际付的不是一笔钱。要拆必须先走「驳回 → 编辑重提」回到草稿。</p>
+     *
+     * <p>子批是独立的 op_pay_batch 行（{@code parent_batch_id} + {@code split_seq}），
+     * 各自确认/审批/执行、各自生成出纳凭证（金额＝子批实付），母批不再执行、不出证。</p>
+     *
+     * @param detailGroups 每组明细ID（每组即一个子批）；必须无重复、且并集等于母批全部明细
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public List<OpPayBatch> split(Long batchId, List<List<Long>> detailGroups) {
+        OpPayBatch parent = requireBatchForUpdate(batchId);
+        if (parent.getParentBatchId() != null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "子批不可再拆分，请在母批上操作");
+        }
+        if (!"DRAFT".equals(parent.getStatus())) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "仅草稿批次可拆分，当前状态: " + parent.getStatus() + "（已确认/审批中的批次须先驳回再编辑重提）");
+        }
+        List<OpPayBatchDetail> details = opPayBatchDetailMapper.selectList(
+                new LambdaQueryWrapper<OpPayBatchDetail>().eq(OpPayBatchDetail::getBatchId, batchId));
+        if (details.size() < 2) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "批次少于两条明细，无需拆分");
+        }
+        if (detailGroups == null || detailGroups.size() < 2) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "拆分至少需要两组明细");
+        }
+        Map<Long, OpPayBatchDetail> byId = new HashMap<>();
+        for (OpPayBatchDetail d : details) {
+            byId.put(d.getId(), d);
+        }
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (List<Long> g : detailGroups) {
+            if (g == null || g.isEmpty()) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "每个子批至少要有一条明细");
+            }
+            for (Long id : g) {
+                if (!byId.containsKey(id)) {
+                    throw new BizException(ErrorCode.PARAM_INVALID, "明细 " + id + " 不属于该批次");
+                }
+                if (!seen.add(id)) {
+                    throw new BizException(ErrorCode.PARAM_INVALID, "明细 " + id + " 被重复分配到多个子批");
+                }
+            }
+        }
+        if (seen.size() != byId.size()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "拆分必须覆盖全部明细：母批 " + byId.size() + " 条，已分配 " + seen.size() + " 条");
+        }
+        Long tenantId = parent.getTenantId();
+        List<OpPayBatch> subs = new ArrayList<>();
+        int seq = 1;
+        for (List<Long> group : detailGroups) {
+            BigDecimal amount = group.stream()
+                    .map(id -> byId.get(id).getAmount() == null ? BigDecimal.ZERO : byId.get(id).getAmount())
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (amount.signum() <= 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "子批 " + seq + " 金额为 0，不能拆分");
+            }
+            OpPayBatch sub = new OpPayBatch();
+            sub.setTenantId(tenantId);
+            sub.setBatchNo(parent.getBatchNo() + "-" + seq);
+            sub.setCompanyId(parent.getCompanyId());
+            sub.setBankAccountId(parent.getBankAccountId());
+            sub.setPayMethod(parent.getPayMethod());
+            sub.setCurrencyCode(parent.getCurrencyCode());
+            sub.setTotalAmount(amount);
+            sub.setDetailCount(group.size());
+            sub.setStatus("DRAFT");
+            sub.setParentBatchId(parent.getId());
+            sub.setSplitSeq(seq);
+            sub.setSourceDocType(parent.getSourceDocType());
+            sub.setSourceDocId(parent.getSourceDocId());
+            sub.setRemark("由批次 " + parent.getBatchNo() + " 拆分（第 " + seq + " 组）");
+            opPayBatchMapper.insert(sub);
+            opPayBatchDetailMapper.update(null, new LambdaUpdateWrapper<OpPayBatchDetail>()
+                    .in(OpPayBatchDetail::getId, group)
+                    .set(OpPayBatchDetail::getBatchId, sub.getId()));
+            OpPayBatchSplit rel = new OpPayBatchSplit();
+            rel.setTenantId(tenantId);
+            rel.setParentBatchId(parent.getId());
+            rel.setParentBatchNo(parent.getBatchNo());
+            rel.setSubBatchId(sub.getId());
+            rel.setSubBatchNo(sub.getBatchNo());
+            rel.setAmount(amount);
+            rel.setDetailCount(group.size());
+            rel.setSubStatus("DRAFT");
+            opPayBatchSplitMapper.insert(rel);
+            subs.add(sub);
+            seq++;
+        }
+        // 母批转 SPLIT：不执行、不出证，只做状态汇总（明细已全部迁到子批）
+        OpPayBatch upd = new OpPayBatch();
+        upd.setId(batchId);
+        upd.setStatus("SPLIT");
+        upd.setDetailCount(0);
+        opPayBatchMapper.updateById(upd);
+        log.info("付款批次 {} 拆分为 {} 个子批：{}", parent.getBatchNo(), subs.size(),
+                subs.stream().map(s -> s.getBatchNo() + "(" + s.getTotalAmount() + ")").toList());
+        return subs;
+    }
+
+    /** 母批的拆分子批列表（含实时状态） */
+    public List<Map<String, Object>> listSplits(Long batchId) {
+        List<OpPayBatchSplit> rels = opPayBatchSplitMapper.selectList(
+                new LambdaQueryWrapper<OpPayBatchSplit>()
+                        .eq(OpPayBatchSplit::getParentBatchId, batchId)
+                        .orderByAsc(OpPayBatchSplit::getSubBatchId));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (OpPayBatchSplit rel : rels) {
+            OpPayBatch sub = opPayBatchMapper.selectById(rel.getSubBatchId());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", rel.getId());
+            m.put("subBatchId", rel.getSubBatchId());
+            m.put("subBatchNo", rel.getSubBatchNo());
+            m.put("amount", rel.getAmount());
+            m.put("detailCount", rel.getDetailCount());
+            m.put("subStatus", sub == null ? rel.getSubStatus() : sub.getStatus());
+            m.put("failReason", sub == null ? null : sub.getFailReason());
+            rows.add(m);
+        }
+        return rows;
+    }
+
+    /**
+     * 子批状态变化后汇总母批：全部子批 PAID → 母批 PAID（母批只汇总状态，凭证在子批）；
+     * 否则母批保持 SPLIT。同时在拆分关系上刷新子批状态快照。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void refreshParentStatus(Long subBatchId) {
+        OpPayBatch sub = opPayBatchMapper.selectById(subBatchId);
+        if (sub == null || sub.getParentBatchId() == null) {
+            return;
+        }
+        List<OpPayBatch> children = opPayBatchMapper.selectList(new LambdaQueryWrapper<OpPayBatch>()
+                .eq(OpPayBatch::getParentBatchId, sub.getParentBatchId()));
+        long paid = children.stream().filter(c -> "PAID".equals(c.getStatus())).count();
+        for (OpPayBatch c : children) {
+            opPayBatchSplitMapper.update(null, new LambdaUpdateWrapper<OpPayBatchSplit>()
+                    .eq(OpPayBatchSplit::getSubBatchId, c.getId())
+                    .set(OpPayBatchSplit::getSubStatus, c.getStatus()));
+        }
+        OpPayBatch parentUpd = new OpPayBatch();
+        parentUpd.setId(sub.getParentBatchId());
+        if (paid == children.size() && !children.isEmpty()) {
+            parentUpd.setStatus("PAID");
+            parentUpd.setFinishTime(LocalDateTime.now());
+            log.info("付款批次 {} 的全部 {} 个子批已付讫，母批置 PAID", sub.getParentBatchId(), children.size());
+        } else {
+            parentUpd.setStatus("SPLIT");
+            log.info("付款批次 {} 子批进度 {}/{}，母批保持 SPLIT", sub.getParentBatchId(), paid, children.size());
+        }
+        opPayBatchMapper.updateById(parentUpd);
     }
 
     /**
@@ -1472,7 +1635,7 @@ public class PayBatchService {
         OpPayBatch batch = requireBatchForUpdate(batchId); // 行锁：并发执行串行化，第二个读到 PAID 被拦截
         // 「禁止再次付款」写侧校验：列表已红标的两种账证不符组合（VOID＋仍挂 POSTED 活凭证、
         // PAID＋无任何活凭证）在此显式拒付——账证不符状态下的再次打款＝在错误账务基础上再付一笔，
-        // 先到 凭证工作台 核对该批次名下凭证、人工补平后再放行（与前端按钮双保险）。
+        // 先到 凭证工作台 核对该批次名下凭证、人工补平后再放行（与前端按钮门禁双保险）。
         String voucherAnomaly = voucherAnomalyOf(batch);
         if (voucherAnomaly != null) {
             throw new BizException(ErrorCode.PARAM_INVALID,
@@ -1483,6 +1646,11 @@ public class PayBatchService {
         // 前置条件只认"审批已办结"。CONFIRMED 只说明出纳已确认、TR_PAY 仍在途，
         // 此时打款＝钱已出去而流程没批完。
         // 失败重试仍放行：FAILED 直接重试；TR_PAY_FAIL 审批通过后改置 APPROVED（见 TreasuryBizAction）。
+        // 拆分后的母批只是容器：明细已全部迁到子批，对母批执行只会付出 0 元并留下空凭证
+        if ("SPLIT".equals(batch.getStatus())) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "批次 " + batch.getBatchNo() + " 已拆分，请对子批分别执行付款");
+        }
         if (!"APPROVED".equals(batch.getStatus()) && !"FAILED".equals(batch.getStatus())) {
             throw new BizException(ErrorCode.PARAM_INVALID, "仅已审批或付款失败的批次可执行付款");
         }
@@ -1688,11 +1856,24 @@ public class PayBatchService {
         update.setFinishTime(now);
         update.setBankResp(bankResult.getResp());
         opPayBatchMapper.updateById(update);
+        // 拆分子批付讫后汇总母批状态（全部子批 PAID → 母批 PAID；否则母批保持 SPLIT）
+        try {
+            refreshParentStatus(batchId);
+        } catch (Exception ex) {
+            log.error("付款批次 {} 子批付讫后汇总母批状态失败（不影响付款结果）: {}",
+                    batchNo, ex.getMessage(), ex);
+        }
         // D6：打款成功按收款方归集核销采购付款计划（paid_amount 累加、全额置 DONE；去重见 op_plan_paid_log）
         try {
             planWritebackService.writeBackOnBatchPaid(batch.getCompanyId(), batchNo, details);
         } catch (Exception ex) {
             log.error("付款批次 {} 计划核销回写失败（不影响付款结果）: {}", batchNo, ex.getMessage(), ex);
+        }
+        // OPT-19：按资金计划明细行归集实际数（独立台账 tr_fund_plan_paid_log 去重，与采购计划回写互不影响）
+        try {
+            planWritebackService.writeBackFundPlanOnBatchPaid(batch.getCompanyId(), batchNo, details);
+        } catch (Exception ex) {
+            log.error("付款批次 {} 资金计划行归集失败（不影响付款结果）: {}", batchNo, ex.getMessage(), ex);
         }
         // 付款完成后兜底归集（确认时已归集则去重跳过）
         mdCipService.aggregateFromPayBatch(batch.getSourceDocType(), batch.getSourceDocId(),
@@ -1747,6 +1928,12 @@ public class PayBatchService {
         expBillPaymentMapper.updateById(pu);
 
         ExpBillPayment p = expBillPaymentMapper.selectById(d.getBillPaymentId());
+        // 合同付款腿回写（P1-06）：付款记录带 contract_id 时，把实付金额登记到 cont_pay_record，
+        // 合同台账/合同付款查询才能看到「已付款金额」。原实现只在 ContractController 手工新增，
+        // 付款批次执行后合同腿永远为 0。按 (contractId, billNo) 幂等，避免批次重试重复记账。
+        if (p != null && p.getContractId() != null) {
+            writeBackContractPayRecord(p, batchNo, now);
+        }
         if (p != null && p.getBillId() != null) {
             ExpBill bill = expBillMapper.selectById(p.getBillId());
             if (bill != null) {
@@ -1797,6 +1984,30 @@ public class PayBatchService {
                 }
             }
         }
+    }
+
+    /** 合同付款腿回写：按 (合同, 单据号) 幂等登记实付金额 */
+    private void writeBackContractPayRecord(ExpBillPayment p, String batchNo, LocalDateTime now) {
+        ExpBill bill = p.getBillId() == null ? null : expBillMapper.selectById(p.getBillId());
+        String billNo = bill != null && bill.getBillNo() != null
+                ? bill.getBillNo() : "PAY-" + batchNo + "-" + p.getId();
+        Long exists = contPayRecordMapper.selectCount(
+                new LambdaQueryWrapper<com.fssc.contract.entity.ContPayRecord>()
+                        .eq(com.fssc.contract.entity.ContPayRecord::getContractId, p.getContractId())
+                        .eq(com.fssc.contract.entity.ContPayRecord::getBillNo, billNo));
+        if (exists != null && exists > 0) {
+            return;
+        }
+        com.fssc.contract.entity.ContPayRecord rec = new com.fssc.contract.entity.ContPayRecord();
+        rec.setContractId(p.getContractId());
+        rec.setPayAmount(p.getAmount() == null ? BigDecimal.ZERO : p.getAmount());
+        rec.setBillNo(billNo);
+        rec.setBillType(bill == null ? null : bill.getBillType());
+        rec.setStatus("PAID");
+        rec.setPayDate(now.toLocalDate());
+        rec.setRemark("付款批次 " + batchNo + " 执行成功自动回写");
+        contPayRecordMapper.insert(rec);
+        log.info("合同 {} 回写付款记录 {} 金额 {}", p.getContractId(), billNo, rec.getPayAmount());
     }
 
     public PageResult<OpPayBatch> batchPage(long pageNum, long pageSize) {

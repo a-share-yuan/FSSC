@@ -240,7 +240,7 @@ function requireSel() {
 async function loadReceivables() {
   receivablesLoading.value = true
   try {
-    const d = await p2Api.bankClaimableReceivables({ pageNum: 1, pageSize: 1000 })
+    const d = await p2Api.bankClaimableReceivables({ pageNum: 1, pageSize: 1000, statementId: selRows.value[0]?.id })
     receivables.value = d.list || []
     claimError.value = ''
     return true

@@ -30,6 +30,9 @@ public class MdLoanLimit extends TenantAuditBase {
     /** 额度上限 */
     private BigDecimal limitAmount;
 
+    /** 例外人员标记：1＝不受单笔/累计额度拦截（提交时留痕放行），0＝正常受控 */
+    private Integer exceptionFlag;
+
     /** 状态 */
     private String status;
 

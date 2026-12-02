@@ -188,6 +188,48 @@
       </el-col>
     </el-row>
 
+    <!-- 收款信息：本人名下收款账户自助维护（归属由服务端强制校验，变更留痕） -->
+    <el-card class="section-card" shadow="never">
+      <template #header>
+        <div class="card-header">
+          <span class="card-title"><el-icon><CreditCard /></el-icon> 收款信息</span>
+          <div class="perm-header-right">
+            <el-tag size="small" type="info" round>{{ payeeList.length }} 个账户</el-tag>
+            <el-button type="primary" size="small" @click="openPayeeForm()">新增账户</el-button>
+          </div>
+        </div>
+      </template>
+      <SkeletonDetail v-if="payeeLoading" :rows="3" />
+      <el-table v-else :data="payeeList" size="small" border stripe
+        empty-text="本人名下暂无收款账户，可点右上角「新增账户」登记">
+        <el-table-column prop="payeeName" label="开户名" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="bankName" label="开户行" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="bankBranch" label="支行" min-width="140" show-overflow-tooltip />
+        <!-- 账号展示层脱敏（与管理端银行账户页同规则）；编辑框回填全号，保存不受影响 -->
+        <el-table-column label="银行账号" min-width="160">
+          <template #default="{ row }">{{ maskAccount(row.bankAccount) }}</template>
+        </el-table-column>
+        <el-table-column prop="bankCode" label="联行号" width="130" show-overflow-tooltip />
+        <el-table-column label="默认" width="70" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.isDefault === 1" size="small" type="success">默认</el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="80" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'NORMAL' ? 'success' : 'info'">{{ row.status === 'NORMAL' ? '启用' : '停用' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openPayeeForm(row)">编辑</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="payee-tip">以上账户用于报销、借款等款项支付至您本人，请保持开户名、开户行与账号准确；信息变更后请及时更新，避免付款失败。</div>
+    </el-card>
+
     <!-- 编辑资料弹窗 -->
     <el-dialog v-model="editVisible" title="编辑资料" width="480px" destroy-on-close>
       <el-form :model="editForm" :rules="editProfileRules" label-width="100px">
@@ -261,21 +303,55 @@
         <el-button type="primary" :loading="saving" @click="saveEmail">确认更换</el-button>
       </template>
     </el-dialog>
+
+    <!-- 新增/编辑本人收款账户 -->
+    <el-dialog v-model="payeeVisible" :title="payeeForm.id ? '编辑收款账户' : '新增收款账户'" width="480px" destroy-on-close>
+      <el-form ref="payeeFormRef" :model="payeeForm" :rules="payeeRules" label-width="100px">
+        <el-form-item label="开户名" prop="payeeName">
+          <el-input v-model="payeeForm.payeeName" maxlength="200" placeholder="默认为本人姓名" />
+        </el-form-item>
+        <el-form-item label="开户行" prop="bankName">
+          <!-- 选金融机构自动带出联行号；允许手输（银行主数据未收录的开户行不被卡死） -->
+          <el-select v-model="payeeForm.bankName" filterable clearable allow-create default-first-option
+                     style="width: 100%" placeholder="选择或输入开户银行名称" @change="onPayeeBankChange">
+            <el-option v-for="b in bankOptions" :key="b.id" :label="b.bankName" :value="b.bankName" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="支行" prop="bankBranch">
+          <el-input v-model="payeeForm.bankBranch" maxlength="200" placeholder="选填，请输入支行名称" />
+        </el-form-item>
+        <el-form-item label="银行账号" prop="bankAccount">
+          <el-input v-model="payeeForm.bankAccount" maxlength="30" placeholder="6-30 位数字银行账号" />
+        </el-form-item>
+        <el-form-item label="联行号" prop="bankCode">
+          <el-input v-model="payeeForm.bankCode" maxlength="12" placeholder="选填，12 位数字联行号" />
+        </el-form-item>
+        <el-form-item label="备注" prop="remark">
+          <el-input v-model="payeeForm.remark" type="textarea" :rows="2" maxlength="500" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="payeeVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="savePayee">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { onMounted, ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { store, wfApi, profileApi } from '../../api'
+import { store, wfApi, profileApi, masterCfgApi } from '../../api'
 import { ElMessage } from 'element-plus'
 import { MODULE_MAP, RESOURCE_MAP, ACTION_MAP } from '../../utils/permMappings'
 import SkeletonDetail from '../../components/SkeletonDetail.vue'
 import {
   User, UserFilled, Avatar, Key, Bell, Clock, Iphone, Message,
-  CircleCheck, ArrowDown, ArrowRight, Folder, Search, Back,
+  CircleCheck, ArrowDown, ArrowRight, Folder, Search, Back, CreditCard,
 } from '@element-plus/icons-vue'
 import { formatDate, formatDateTime } from '@/utils/format'
+import { maskAccount } from '@/utils/mask'
+import { commonRules } from '@/composables/useFormRules'
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 
@@ -328,6 +404,77 @@ const phoneRules = {
 const emailRules = {
   newEmail: [{ required: true, message: t('common.profile.Please5') }, { type: 'email', message: '请输入正确的邮箱格式', trigger: 'blur' }],
   verifyCode: [{ required: true, message: t('common.profile.Please4') }],
+}
+
+// 收款信息自助（本人名下账户；归属校验在服务端，前端只做格式校验）
+const payeeList = ref([])
+const payeeLoading = ref(false)
+const payeeVisible = ref(false)
+const payeeFormRef = ref(null)
+const payeeForm = ref({})
+const payeeRules = {
+  payeeName: [{ required: true, message: '请输入开户名', trigger: 'blur' }],
+  bankName: [{ required: true, message: '请输入开户行', trigger: 'blur' }],
+  bankAccount: [{ required: true, message: '请输入银行账号', trigger: 'blur' }, ...commonRules.bankAccount()],
+  bankCode: commonRules.bankCode(),
+}
+
+async function loadPayees() {
+  payeeLoading.value = true
+  try {
+    payeeList.value = (await profileApi.payeeMine()) || []
+  } catch (e) {
+    console.warn('收款信息加载失败', e.message)
+  } finally {
+    payeeLoading.value = false
+  }
+}
+
+function openPayeeForm(row) {
+  payeeForm.value = row
+    ? {
+        id: row.id,
+        payeeName: row.payeeName || '',
+        bankName: row.bankName || '',
+        bankBranch: row.bankBranch || '',
+        bankAccount: row.bankAccount || '',
+        bankCode: row.bankCode || '',
+        remark: row.remark || '',
+      }
+    : { payeeName: profileUser.value?.nickName || user?.realName || '', bankName: '', bankBranch: '', bankAccount: '', bankCode: '', remark: '' }
+  payeeVisible.value = true
+  loadBankOptions()
+}
+
+// 金融机构选项（登录即可读）：选中后带出联行号；加载失败不阻断手工录入
+const bankOptions = ref([])
+let bankOptionsLoaded = false
+async function loadBankOptions() {
+  if (bankOptionsLoaded) return
+  try {
+    bankOptions.value = (await masterCfgApi.bank.options()) || []
+    bankOptionsLoaded = true
+  } catch { bankOptions.value = [] }
+}
+function onPayeeBankChange(name) {
+  const hit = bankOptions.value.find((b) => b.bankName === name)
+  if (hit && hit.cnapsCode) payeeForm.value.bankCode = hit.cnapsCode
+}
+
+async function savePayee() {
+  try { await payeeFormRef.value?.validate() } catch { return }
+  saving.value = true
+  try {
+    if (payeeForm.value.id) await profileApi.payeeMineUpdate(payeeForm.value)
+    else await profileApi.payeeMineCreate(payeeForm.value)
+    ElMessage.success('收款账户已保存')
+    payeeVisible.value = false
+    loadPayees()
+  } catch (e) {
+    ElMessage.error(e.message || '收款账户保存失败')
+  } finally {
+    saving.value = false
+  }
 }
 
 // 头像首字母
@@ -597,6 +744,7 @@ async function loadProfile() {
 
 onMounted(async () => {
   loadProfile()
+  loadPayees()
   // 加载待办
   todoLoading.value = true
   try {
@@ -716,6 +864,9 @@ const todosRef = ref()
 }
 .todo-sub { display: flex; align-items: center; gap: 8px; }
 .todo-wait { font-size: 12px; color: #c0c4cc; }
+
+/* 收款信息提示 */
+.payee-tip { margin-top: 10px; font-size: 12px; color: var(--app-text-secondary, #909399); line-height: 1.6; }
 
 /* 响应式 */
 @media (max-width: 767px) {

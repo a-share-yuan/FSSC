@@ -11,6 +11,7 @@ import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 资金计划（tr_fund_plan）。
@@ -59,4 +60,17 @@ public class TrFundPlan implements Serializable {
 
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updateTime;
+
+    /** 明细行（编制入参/详情回填载体，不写主表） */
+    @TableField(exist = false)
+    private List<TrFundPlanLine> lines;
+    /** 明细行数（列表回填；0=未启用明细编制，总额仍按表头手工数） */
+    @TableField(exist = false)
+    private Integer lineCount;
+    /** 明细行已归集实际收入（付款/收款回写口径，与表头手工回填 incomeActual 并存不互覆） */
+    @TableField(exist = false)
+    private BigDecimal lineIncomeActual;
+    /** 明细行已归集实际支出 */
+    @TableField(exist = false)
+    private BigDecimal lineOutcomeActual;
 }

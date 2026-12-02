@@ -20,4 +20,23 @@ public interface BankGateway {
     record PayItem(String payeeName, String bankName, String bankAccount,
                    BigDecimal amount, String postscript) {
     }
+
+    /**
+     * 查询付款结果（OPT-34 异步闭环扩展点）。
+     *
+     * <p><b>default 实现保持 mock 行为</b>：返回 {@code state=QUERYING}（继续查），
+     * 不触发任何收尾。真实银行网关覆写本方法，返回 PAID/FAILED 及银行流水响应。
+     * 同步模式（默认）下本方法根本不被调用，零回归。</p>
+     *
+     * @param batchNo  批次号
+     * @param requestNo 提交时的银行请求号/流水号
+     * @return 查询结果，state: QUERYING/PAID/FAILED
+     */
+    default QueryResult queryStatus(String batchNo, String requestNo) {
+        return new QueryResult("QUERYING", null, "默认网关无异步查询能力，保持待查");
+    }
+
+    /** 异步查询结果 */
+    record QueryResult(String state, String bankSerial, String resp) {
+    }
 }

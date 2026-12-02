@@ -28,14 +28,26 @@
           <el-table-column label="计划支出" width="120" align="right"><template #default="{ row }">{{ fmt(row.outcomeAmount) }}</template></el-table-column>
           <el-table-column label="实际收入" width="120" align="right"><template #default="{ row }">{{ fmt(row.incomeActual) }}</template></el-table-column>
           <el-table-column label="实际支出" width="120" align="right"><template #default="{ row }">{{ fmt(row.outcomeActual) }}</template></el-table-column>
+          <!-- OPT-19：按明细行编制的计划展示行数与「计划−行归集实际」差异；无行计划保持原口径不显差异 -->
+          <el-table-column label="明细行数" width="90" align="center"><template #default="{ row }">{{ row.lineCount || 0 }}</template></el-table-column>
+          <el-table-column label="计划-执行差异" width="150" align="right">
+            <template #default="{ row }">
+              <template v-if="row.lineCount > 0">
+                <div>收 {{ fmt(Number(row.incomeAmount || 0) - Number(row.lineIncomeActual || 0)) }}</div>
+                <div class="tf-journal">支 {{ fmt(Number(row.outcomeAmount || 0) - Number(row.lineOutcomeActual || 0)) }}</div>
+              </template>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
           <el-table-column label="状态" width="110" align="center">
             <template #default="{ row }">
               <el-tag :type="tagType(row.status)" size="small">{{ stLabel(planStMap, row.status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="260" fixed="right">
+          <el-table-column label="操作" width="310" fixed="right">
             <template #default="{ row }">
               <el-button link size="small" type="primary" @click="openTrace(row)">追溯</el-button>
+              <el-button link size="small" type="primary" @click="openLines(row)">明细</el-button>
               <el-button v-if="row.status === BillStatus.DRAFT" link size="small" type="primary" @click="selectPlan(row)">选中</el-button>
               <el-button v-if="row.status === 'REJECTED'" link size="small" type="warning" @click="resubmitPlan(row)">编辑重提</el-button>
               <el-button v-if="row.status !== 'COMPLETED' && row.status !== 'REJECTED'" link size="small" type="warning" @click="openCombine(row)">回填实际</el-button>
@@ -340,6 +352,77 @@
       </template>
     </el-dialog>
 
+    <!-- OPT-19 资金计划明细行：整表重存；仅草稿/驳回可编辑，实际数由付款执行按行归集（只读） -->
+    <el-dialog v-model="dlgLines" :title="'资金计划明细 - ' + (linesPlan.planNo || '')" width="1150px">
+      <el-alert v-if="!linesEditable" type="info" :closable="false" show-icon style="margin-bottom:8px"
+        title="仅草稿/驳回状态可编辑明细行；实际数由付款执行后按往来单位自动归集，不可手改。" />
+      <el-table :data="lineRows" v-loading="linesLoading" size="small" border empty-text="暂无明细行，可点下方「添加行」编制">
+        <el-table-column label="#" width="46" align="center"><template #default="{ $index }">{{ $index + 1 }}</template></el-table-column>
+        <el-table-column label="方向" width="86">
+          <template #default="{ row }">
+            <el-select v-if="linesEditable" v-model="row.direction" size="small" style="width:100%" @change="row.fundProjectId = null">
+              <el-option label="收" value="IN" /><el-option label="付" value="OUT" />
+            </el-select>
+            <span v-else>{{ row.direction === 'IN' ? '收' : '付' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="往来单位" min-width="140">
+          <template #default="{ row }">
+            <el-input v-if="linesEditable" v-model="row.counterpartyName" size="small" placeholder="往来单位名称" maxlength="128" />
+            <span v-else>{{ row.counterpartyName || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="供应商档案" width="160">
+          <template #default="{ row }">
+            <el-select v-if="linesEditable" v-model="row.supplierId" size="small" filterable clearable placeholder="选填，归集优先按档案" style="width:100%" @change="(v) => onLineSupplier(row, v)">
+              <el-option v-for="s in supplierOptions" :key="s.id" :label="s.supplierName" :value="s.id" />
+            </el-select>
+            <span v-else>{{ supplierName(row.supplierId) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="银行账户" width="150">
+          <template #default="{ row }">
+            <el-input v-if="linesEditable" v-model="row.bankAccountText" size="small" placeholder="账号/户名文本" maxlength="128" />
+            <span v-else>{{ row.bankAccountText || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="金额" width="130" align="right">
+          <template #default="{ row }">
+            <el-input-number v-if="linesEditable" v-model="row.amount" :min="0" :precision="2" :controls="false" size="small" style="width:100%" />
+            <span v-else style="font-family:monospace">{{ fmt(row.amount) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="预计日期" width="140">
+          <template #default="{ row }">
+            <el-date-picker v-if="linesEditable" v-model="row.expectDate" type="date" value-format="YYYY-MM-DD" size="small" placeholder="预计收付日" style="width:100%" />
+            <span v-else>{{ row.expectDate || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="资金计划项目" width="190">
+          <template #default="{ row }">
+            <el-select v-if="linesEditable" v-model="row.fundProjectId" size="small" filterable clearable placeholder="按方向过滤" style="width:100%">
+              <el-option v-for="p in lineProjectOptions(row.direction)" :key="p.id" :label="`${p.projectCode} ${p.projectName}`" :value="p.id" />
+            </el-select>
+            <span v-else>{{ fundProjectName(row.fundProjectId) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="实际数" width="110" align="right"><template #default="{ row }"><span style="font-family:monospace">{{ fmt(row.actualAmount) }}</span></template></el-table-column>
+        <el-table-column label="差异" width="110" align="right"><template #default="{ row }"><span style="font-family:monospace">{{ fmt(Number(row.amount || 0) - Number(row.actualAmount || 0)) }}</span></template></el-table-column>
+        <el-table-column v-if="linesEditable" label="操作" width="64" align="center">
+          <template #default="{ $index }"><el-button link size="small" type="danger" @click="lineRows.splice($index, 1)">删除</el-button></template>
+        </el-table-column>
+      </el-table>
+      <div style="display:flex; align-items:center; gap:12px; margin-top:8px; font-size:13px">
+        <el-button v-if="linesEditable" size="small" @click="addLine">添加行</el-button>
+        <span style="margin-left:auto">收入合计 <b style="font-family:monospace">{{ fmt(linesIncomeTotal) }}</b> ／ 支出合计 <b style="font-family:monospace">{{ fmt(linesOutcomeTotal) }}</b></span>
+      </div>
+      <div v-if="linesEditable" style="color:#909399; font-size:12px; margin-top:4px">保存后计划总额按明细行收/付汇总重算（覆盖表头原填金额）；清空全部行并保存会把计划收/支总额清零。</div>
+      <template #footer>
+        <el-button @click="dlgLines = false">{{ linesEditable ? '取消' : '关闭' }}</el-button>
+        <el-button v-if="linesEditable" type="primary" :loading="linesSaving" @click="saveLines">保存</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 渠道流水认领弹窗 -->
     <el-dialog v-model="dlgCredit" title="渠道流水认领（生成收款）" width="520px">
       <el-form ref="creditFormRef" :model="creditForm" :rules="creditFormRules" label-width="120px" size="small">
@@ -422,7 +505,8 @@ import { onMounted, ref, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { validateForms } from '@/composables/useSubmitGuard'
 import { commonRules } from '@/composables/useFormRules'
-import { treasuryApi, masterApi, p2Api, orgApi, customerApi, store } from '../../api'
+import { treasuryApi, masterApi, masterCfgApi, p2Api, orgApi, customerApi, supplierApi, store } from '../../api'
+import { hasPerm } from '@/utils/perm'
 import SkeletonList from '../../components/SkeletonList.vue'
 import BillTraceDrawer from '../../components/BillTraceDrawer.vue'
 import { formatDateTime } from '@/utils/format'
@@ -782,6 +866,69 @@ async function saveAdjust() {
   try { await treasuryApi.fundPlanAdjust(adjustId.value, adjustForm.value.incomeAdjust, adjustForm.value.outcomeAdjust); ElMessage.success(t('treasury.main.Plan2')); dlgAdjust.value = false; loadPlan() }
   catch (e) { ElMessage.error(e.message) }
   finally { adjustSaving.value = false }
+}
+
+// OPT-19 资金计划明细行（整表重存；编辑门与后端 saveLines 同口径：DRAFT/REJECTED＋treasury:fundplan:update）
+const dlgLines = ref(false)
+const linesPlan = ref({})
+const lineRows = ref([])
+const linesLoading = ref(false)
+const linesSaving = ref(false)
+const fundProjects = ref([])
+const supplierOptions = ref([])
+let lineMastersLoaded = false
+const linesEditable = computed(() => ['DRAFT', 'REJECTED'].includes(linesPlan.value.status) && hasPerm('treasury:fundplan:update'))
+const linesIncomeTotal = computed(() => lineRows.value.filter((l) => l.direction === 'IN').reduce((s, l) => s + Number(l.amount || 0), 0))
+const linesOutcomeTotal = computed(() => lineRows.value.filter((l) => l.direction === 'OUT').reduce((s, l) => s + Number(l.amount || 0), 0))
+function lineProjectOptions(dir) { return fundProjects.value.filter((p) => !dir || !p.direction || p.direction === dir) }
+function fundProjectName(id) { const p = fundProjects.value.find((x) => x.id === id); return p ? `${p.projectCode} ${p.projectName}` : (id ? String(id) : '—') }
+function supplierName(id) { const s = supplierOptions.value.find((x) => x.id === id); return s ? s.supplierName : (id ? String(id) : '—') }
+// 选供应商档案后带出往来单位名（仅空时回填，不覆盖手输）；归集时档案 id 优先于名称
+function onLineSupplier(row, v) {
+  if (!v || row.counterpartyName) return
+  const s = supplierOptions.value.find((x) => x.id === v)
+  if (s) row.counterpartyName = s.supplierName
+}
+async function openLines(row) {
+  linesPlan.value = { ...row }
+  lineRows.value = []
+  dlgLines.value = true
+  linesLoading.value = true
+  try {
+    if (!lineMastersLoaded) {
+      lineMastersLoaded = true
+      const [pj, sup] = await Promise.allSettled([
+        masterCfgApi.fundProject.options(),
+        supplierApi.page({ pageNum: 1, pageSize: 500 }),
+      ])
+      if (pj.status === 'fulfilled') fundProjects.value = pj.value || []
+      if (sup.status === 'fulfilled') supplierOptions.value = sup.value?.list || []
+    }
+    lineRows.value = (await treasuryApi.fundPlanLines(row.id)) || []
+  } catch (e) { ElMessage.error(e.message) } finally { linesLoading.value = false }
+}
+function addLine() {
+  lineRows.value.push({ direction: 'OUT', counterpartyName: '', supplierId: null, bankAccountText: '', amount: null, expectDate: '', fundProjectId: null, actualAmount: 0 })
+}
+async function saveLines() {
+  if (linesSaving.value) return
+  // 前置闸镜像后端 validateLines：方向二值、金额>0、项目方向一致（避免整表提交后才吃错）
+  for (let i = 0; i < lineRows.value.length; i++) {
+    const l = lineRows.value[i]
+    if (l.direction !== 'IN' && l.direction !== 'OUT') { ElMessage.warning(`第 ${i + 1} 行：请选择收付方向`); return }
+    if (!(Number(l.amount) > 0)) { ElMessage.warning(`第 ${i + 1} 行：金额必须大于 0`); return }
+    if (l.fundProjectId != null) {
+      const p = fundProjects.value.find((x) => x.id === l.fundProjectId)
+      if (p && p.direction && p.direction !== l.direction) { ElMessage.warning(`第 ${i + 1} 行：资金计划项目「${p.projectName}」方向与行方向不一致`); return }
+    }
+  }
+  linesSaving.value = true
+  try {
+    await treasuryApi.fundPlanSaveLines(linesPlan.value.id, lineRows.value)
+    ElMessage.success('明细行已保存，计划总额按明细汇总')
+    dlgLines.value = false
+    loadPlan()
+  } catch (e) { ElMessage.error(e.message) } finally { linesSaving.value = false }
 }
 
 async function openSettle() { stForm.value = emptySt(); dlgSettle.value = true; settleFormRef.value?.clearValidate?.() }

@@ -386,6 +386,7 @@
 
 <script setup>
 import { computed, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useKeyboard } from '../../composables/useKeyboard'
 import FlowChain from '../FlowChain.vue'
 import { flowApi, wfApi, store } from '../../api'
@@ -1154,11 +1155,23 @@ function submit() {
   const nb = nextBlock.value
   // 与后端 enforcePickOnApprove 同一判定（下一节点唯一 + PICK + 候选非空）：
   // 候选≥2 未点名、候选=0 无岗可派，都在此处先拦住，省得提交后吃一个红色报错。
-  if (nb && nb.pick && nb.candidates.length === 0) { st.nextErr = true; return }
+  // 2026-11-20 现场：红字在弹窗中部，点【确认通过】时看不到 ⇒ 表现为"点了没反应"
+  // （V4 1B.20 扫描节点）。拦截必须同时给一条短提示，否则用户会连点。
+  if (nb && nb.pick && nb.candidates.length === 0) {
+    st.nextErr = true
+    ElMessage.warning('下一环节无岗可派，请先联系管理员补岗后再提交')
+    return
+  }
   // 把「候选=1」并入未点名拦截（原条件 >1 只覆盖多候选）。
   // 注意这不是收紧服务端校验——服务端对唯一候选同样要求点名（:1815 一带的 enforcePickOnApprove 未动），
   // 只是把已经存在的规则在前端说破，避免"界面没得选、提交却报未指定"。
-  if (nb && nb.pick && nb.candidates.length >= 1 && !st.nextUserId) { st.nextErr = true; return }
+  if (nb && nb.pick && nb.candidates.length >= 1 && !st.nextUserId) {
+    st.nextErr = true
+    ElMessage.warning(nb.candidates.length > 1
+      ? `请先在上方「下一环节」选定办理人（共 ${nb.candidates.length} 人可选）`
+      : '请先在上方「下一环节」确认办理人（本节点候选唯一，未点名服务端不受理）')
+    return
+  }
   const comment = st.allowComment ? String(st.comment).trim() : ''
   const payload = {
     approved: st.decision === 'approve', comment,

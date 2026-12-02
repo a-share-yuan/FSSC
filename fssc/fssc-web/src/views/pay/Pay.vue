@@ -70,10 +70,14 @@
           <el-button v-if="canExecute && row.status === BillStatus.APPROVED && !row.voucherAnomaly" link type="success" @click="executeBatch(row)">{{ $t('pay.batch.btnExecute') }}</el-button>
           <!-- CONFIRMED＝出纳已确认、TR_PAY 审批仍在途。服务端已有两道校验（前置收窄为
                APPROVED/FAILED ＋ 打款前 hasActiveTask("TR_PAY") 复确认），此处同步撤下「执行付款」
-               按钮改只读提示＝按钮，不再给出纳一个点了必被拒的付款入口（不新建校验，只对齐既有校验）。 -->
+               按钮改只读提示＝按钮门禁，不再给出纳一个点了必被拒的付款入口（不新建校验，只对齐既有校验）。 -->
           <el-tag v-if="row.status === 'CONFIRMED'" type="warning" size="small" effect="plain">{{ $t('pay.batch.tagApproving') }}</el-tag>
           <el-button v-if="canExecute && row.status === 'FAILED' && !row.voucherAnomaly" link type="warning" @click="executeBatch(row)">{{ $t('pay.batch.btnRetryPayment') }}</el-button>
           <el-button v-if="canCreate && row.status === 'REJECTED'" link type="warning" @click="returnBatchToEdit(row)">{{ $t('pay.batch.btnEditResubmit') }}</el-button>
+          <!-- 拆分：草稿态且明细≥2 才给入口；子批各自确认/审批/执行并各自出证，母批只汇总状态 -->
+          <el-button v-if="canCreate && row.status === 'DRAFT' && row.detailCount >= 2" link type="warning" @click="openSplit(row)">拆分</el-button>
+          <el-button v-if="canList && (row.status === 'SPLIT' || row.parentBatchId)" link type="primary" @click="openSplits(row)">子批</el-button>
+          <el-tag v-if="row.parentBatchId" type="info" size="small" effect="plain" style="margin-right:4px">子批 {{ row.splitSeq }}</el-tag>
           <el-button link @click="showDetails(row)">{{ $t('pay.shared.btnDetails') }}</el-button>
         </template>
       </el-table-column>
@@ -120,6 +124,57 @@
         <span style="color:#909399; font-size:12px">{{ $t('pay.batch.totalItems', { v1: detailRows.length }) }}</span>
         <el-button @click="dlgDetails = false">{{ $t('common.close') }}</el-button>
       </div>
+    </template>
+  </el-dialog>
+
+  <!-- 拆分批次：给每条明细指定组号（同组即同一子批），至少两组 -->
+  <el-dialog v-model="dlgSplit" title="拆分付款批次" width="900px">
+    <el-alert type="info" :closable="false" show-icon style="margin-bottom:10px"
+              title="拆分后：子批各自确认、审批、执行付款，各自生成出纳凭证（金额＝子批实付）；母批只汇总状态、不再执行。拆分须在草稿态完成。" />
+    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+      <span>母批：<b>{{ splitBatch?.batchNo }}</b>（{{ splitRows.length }} 条，合计 {{ formatMoney(splitBatch?.totalAmount) }}）</span>
+      <el-button size="small" @click="averageSplit">平均分成两组</el-button>
+    </div>
+    <el-table :data="splitRows" size="small" border max-height="400">
+      <el-table-column type="index" label="#" width="50" align="center" />
+      <el-table-column prop="payeeName" label="收款方" min-width="160" show-overflow-tooltip />
+      <el-table-column label="收款账号" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.bankName ? row.bankName + ' · ' : '' }}{{ row.bankAccount || '—' }}</template>
+      </el-table-column>
+      <el-table-column label="金额" width="120" align="right">
+        <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
+      </el-table-column>
+      <el-table-column label="组号（子批）" width="130" align="center">
+        <template #default="{ row }">
+          <el-input-number v-model="splitGroup[row.id]" :min="1" :max="9" :precision="0" :controls="false" style="width:90px" />
+        </template>
+      </el-table-column>
+    </el-table>
+    <template #footer>
+      <el-button @click="dlgSplit = false">取消</el-button>
+      <el-button type="primary" :loading="splitting" @click="confirmSplit">确认拆分</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 拆分子批一览：实时状态，各自确认/执行 -->
+  <el-dialog v-model="dlgSplits" :title="`拆分子批（母批 ${splitParentNo}）`" width="820px">
+    <el-table :data="splitList" size="small" border empty-text="暂无拆分记录">
+      <el-table-column prop="subBatchNo" label="子批号" width="180" />
+      <el-table-column label="金额" width="130" align="right">
+        <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
+      </el-table-column>
+      <el-table-column prop="detailCount" label="明细条数" width="100" align="center" />
+      <el-table-column label="状态" width="110" align="center">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.subStatus === 'PAID' ? 'success' : row.subStatus === 'FAILED' ? 'danger' : 'info'">
+            {{ row.subStatus }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="failReason" label="失败原因" min-width="160" show-overflow-tooltip />
+    </el-table>
+    <template #footer>
+      <el-button @click="dlgSplits = false">{{ $t('common.close') }}</el-button>
     </template>
   </el-dialog>
 
@@ -271,7 +326,7 @@ useKeyboard({
 const payCm = ref(null)
 
 // 权限收敛
-// 本页菜单是 op:pay:list（出纳付款），但页面首屏实际调用的是 pay:batch:* 系列接口，
+// 本页菜单门禁是 op:pay:list（出纳付款），但页面首屏实际调用的是 pay:batch:* 系列接口，
 // 两套码不一致 → 只持 op:pay:list 的财务经理类角色
 // （FIN_MANAGER 等 5 个）进页即弹「缺少权限：pay:batch:list」；
 // CFO 少 pay:batch:create 也会因自动组批报错。
@@ -572,6 +627,58 @@ async function showDetails(row) {
 
 // 批次明细状态（WAITING/SUCCESS/FAILED）
 function detailStatusType(s) { return s === 'SUCCESS' ? 'success' : s === 'FAILED' ? 'danger' : s === 'WAITING' ? 'warning' : 'info' }
+
+// —— 批次拆分（OPT-28）：草稿态按明细分组拆成子批，子批各自确认/审批/执行并各自出证 ——
+const dlgSplit = ref(false)
+const splitBatch = ref(null)
+const splitRows = ref([])
+const splitGroup = ref({})
+const splitting = ref(false)
+
+async function openSplit(row) {
+  splitBatch.value = row
+  splitGroup.value = {}
+  splitRows.value = []
+  try {
+    splitRows.value = (await payApi.details(row.id)) || []
+    splitRows.value.forEach(d => { splitGroup.value[d.id] = 1 })
+    dlgSplit.value = true
+  } catch (e) { ElMessage.error(e.message) }
+}
+
+function averageSplit() {
+  const n = splitRows.value.length
+  splitRows.value.forEach((d, i) => { splitGroup.value[d.id] = i < Math.ceil(n / 2) ? 1 : 2 })
+}
+
+async function confirmSplit() {
+  const groups = new Map()
+  for (const d of splitRows.value) {
+    const g = Number(splitGroup.value[d.id] || 0)
+    if (!g || g < 1) { ElMessage.warning('每条明细都要指定组号（从 1 开始）'); return }
+    if (!groups.has(g)) groups.set(g, [])
+    groups.get(g).push(d.id)
+  }
+  if (groups.size < 2) { ElMessage.warning('至少分成两组；不需要拆分请直接取消'); return }
+  splitting.value = true
+  try {
+    const res = await payApi.split(splitBatch.value.id, Array.from(groups.values()))
+    ElMessage.success(`已拆分为 ${res.length} 个子批，请分别确认并执行付款`)
+    dlgSplit.value = false
+    load()
+  } catch (e) { ElMessage.error(e.message) } finally { splitting.value = false }
+}
+
+const dlgSplits = ref(false)
+const splitList = ref([])
+const splitParentNo = ref('')
+async function openSplits(row) {
+  const parentId = row.parentBatchId || row.id
+  splitParentNo.value = row.parentBatchId ? String(row.parentBatchId) : (row.batchNo || '')
+  splitList.value = []
+  dlgSplits.value = true
+  try { splitList.value = (await payApi.splits(parentId)) || [] } catch (e) { ElMessage.error(e.message) }
+}
 
 // 批次明细弹窗状态
 const dlgDetails = ref(false)

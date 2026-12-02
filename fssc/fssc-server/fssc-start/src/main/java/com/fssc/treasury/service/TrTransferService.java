@@ -196,6 +196,21 @@ public class TrTransferService {
 
         transfer.setStatus("PAID");
         mapper.updateById(transfer);
+        // 执行即流程动作（D-G5-02）：出纳在流程末端 Task_5 执行调拨，落账成功后自动办结该节点，
+        // 避免「钱已动、流程仍停在出纳执行」的孤儿实例。只在 Task_5 在办时完成；重复调用幂等。
+        try {
+            boolean completed = wfEngineFacade.completeActiveNode(
+                    "TR_TRANSFER", id, "Task_5", true, "出纳已执行调拨，系统自动完成执行节点", userId())
+                    // 上存（TR_UPLOAD）与调拨共用 tr_transfer，流程 key 不同，补一次
+                    || wfEngineFacade.completeActiveNode(
+                    "TR_UPLOAD", id, "Task_5", true, "出纳已执行上存，系统自动完成执行节点", userId());
+            if (!completed) {
+                log.info("调拨 {} 执行完成，但当前无 Task_5 在办（可能已由流程前置完成）", id);
+            }
+        } catch (Exception ex) {
+            // 账已落、流程收尾失败：不回滚资金动作，留下可补偿痕迹
+            log.error("调拨 {} 已落账，但自动完成 Task_5 失败: {}", id, ex.getMessage(), ex);
+        }
     }
 
     public TrTransfer detail(Long id) {

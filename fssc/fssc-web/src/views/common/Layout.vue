@@ -63,7 +63,7 @@
                      真要修等于重做整页查询与角色模型，而重做后独有内容与报表看板/流程监控大屏重叠。 -->
                 <el-dropdown-item v-if="canFlowMonitor && openable('/flow-monitor')" command="flow-monitor">流程监控大屏</el-dropdown-item>
                 <!-- G3 共享作业层新视图：同属「无 sys_menu 承载的入口页」，按各页首屏接口权限码收敛 -->
-                <el-dropdown-item v-if="canTaskPool && openable('/sharing/shared-pool')" command="shared-pool">共享任务池（五视图）</el-dropdown-item>
+                <el-dropdown-item v-if="canTaskPool && openable('/sharing/shared-pool')" command="shared-pool">共享任务池</el-dropdown-item>
                 <el-dropdown-item v-if="canFlowMonitor && openable('/sharing/shared-ops')" command="shared-ops">共享作业控制台</el-dropdown-item>
                 <el-dropdown-item v-if="canFlowMonitor && openable('/sharing/task-quality')" command="task-quality">任务质量报表</el-dropdown-item>
                 <el-dropdown-item v-if="canFlowMonitor && openable('/flow-center/log')" command="flow-log">流程日志中心</el-dropdown-item>

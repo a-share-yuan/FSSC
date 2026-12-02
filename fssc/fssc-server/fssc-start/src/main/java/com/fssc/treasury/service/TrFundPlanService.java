@@ -9,8 +9,12 @@ import com.fssc.framework.org.OrgGuard;
 import com.fssc.framework.security.UserContext;
 import com.fssc.framework.spi.DistributedState;
 import com.fssc.framework.tenant.TenantContext;
+import com.fssc.masterdata.entity.MdFundProject;
+import com.fssc.masterdata.mapper.MdFundProjectMapper;
 import com.fssc.system.service.NumberRuleService;
 import com.fssc.treasury.entity.TrFundPlan;
+import com.fssc.treasury.entity.TrFundPlanLine;
+import com.fssc.treasury.mapper.TrFundPlanLineMapper;
 import com.fssc.treasury.mapper.TrFundPlanMapper;
 import com.fssc.workflow.service.WfEngineFacade;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +29,10 @@ import org.springframework.util.DigestUtils;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 资金计划服务。
@@ -37,6 +45,8 @@ import java.math.BigDecimal;
 public class TrFundPlanService {
 
     private final TrFundPlanMapper mapper;
+    private final TrFundPlanLineMapper lineMapper;
+    private final MdFundProjectMapper fundProjectMapper;
     private final WfEngineFacade wfEngineFacade;
     private final OrgGuard orgGuard;
     private final NumberRuleService numberRuleService;
@@ -56,6 +66,14 @@ public class TrFundPlanService {
         if (plan.getStatus() == null) plan.setStatus("DRAFT");
         plan.setId(null);
         plan.setTenantId(TenantContext.getTenantId());
+        // 带明细行编制时总额＝明细汇总（派生覆盖表头手填数，保证「计划总额=明细汇总」恒等）；
+        // 不带行则维持原表头总额口径，存量编制路径不变。
+        List<TrFundPlanLine> lines = plan.getLines();
+        if (lines != null && !lines.isEmpty()) {
+            validateLines(lines);
+            plan.setIncomeAmount(sumByDirection(lines, "IN"));
+            plan.setOutcomeAmount(sumByDirection(lines, "OUT"));
+        }
         // 缺陷D3(20260919)：计划必须归属真实公司——company_id 缺省时数据库默认落 0（不存在的外部公司），
         // 引擎 roleHit 按「角色范围×单据公司」过滤恒失配，节点永久无人可办（孤儿 FP202609180001 的根因）。
         // 此处缺省回填当前用户公司，并做组织合法性校验。
@@ -83,6 +101,9 @@ public class TrFundPlanService {
         }
         try {
             mapper.insert(plan);
+            if (lines != null && !lines.isEmpty()) {
+                insertLines(plan.getId(), lines);
+            }
             // 计划编制即发起 TR_PLAN 资金计划编制审批流（资金岗编制→共享主管复核→财务经理阈值审批）
             try {
                 wfEngineFacade.start("TR_PLAN", plan.getId(), userId(),
@@ -223,6 +244,12 @@ public class TrFundPlanService {
             throw new BizException(ErrorCode.PARAM_INVALID, "已完成资金计划不可调整");
         }
         assertNotRejected(plan, "调整");
+        // 明细编制的计划总额恒等于行汇总：表头追加调整额会打破该等式，调整须落到行上
+        if (lineMapper.selectCount(new LambdaQueryWrapper<TrFundPlanLine>()
+                .eq(TrFundPlanLine::getPlanId, id)) > 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "该计划已按明细行编制，总额须与明细汇总一致，请通过「明细」编辑行金额（草稿/驳回态可改）");
+        }
         BigDecimal incAdj = nz(incomeAdjust);
         BigDecimal outcAdj = nz(outcomeAdjust);
         if (incAdj.compareTo(BigDecimal.ZERO) == 0 && outcAdj.compareTo(BigDecimal.ZERO) == 0) {
@@ -290,7 +317,89 @@ public class TrFundPlanService {
     public TrFundPlan detail(Long id) {
         TrFundPlan plan = requireExist(id);
         orgGuard.assertVisible(plan.getCompanyId(), plan.getOwnerId());
+        plan.setLines(lines(id));
         return plan;
+    }
+
+    /** 明细行查询（按行号升序） */
+    public List<TrFundPlanLine> lines(Long planId) {
+        TrFundPlan plan = requireExist(planId);
+        orgGuard.assertVisible(plan.getCompanyId(), plan.getOwnerId());
+        return lineMapper.selectList(new LambdaQueryWrapper<TrFundPlanLine>()
+                .eq(TrFundPlanLine::getPlanId, planId)
+                .orderByAsc(TrFundPlanLine::getLineNo));
+    }
+
+    /**
+     * 明细行整表重存（先物理删后插）＋总额派生同步。
+     * 只放行 DRAFT/REJECTED：行上 actual_amount 由付款执行回写累加，
+     * 进入选中/审批/执行后重存行会抹掉已归集实际数，计划-执行差异即失真。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void saveLines(Long planId, List<TrFundPlanLine> lines) {
+        TrFundPlan plan = requireExist(planId);
+        String status = plan.getStatus();
+        if (!"DRAFT".equals(status) && !"REJECTED".equals(status)) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "仅草稿/已驳回的资金计划可编辑明细行，当前状态: " + status);
+        }
+        List<TrFundPlanLine> rows = lines == null ? new ArrayList<>() : lines;
+        validateLines(rows);
+        lineMapper.delete(new LambdaQueryWrapper<TrFundPlanLine>().eq(TrFundPlanLine::getPlanId, planId));
+        insertLines(planId, rows);
+        TrFundPlan upd = new TrFundPlan();
+        upd.setId(planId);
+        upd.setIncomeAmount(sumByDirection(rows, "IN"));
+        upd.setOutcomeAmount(sumByDirection(rows, "OUT"));
+        mapper.updateById(upd);
+    }
+
+    /** 行合法性：方向二值、金额>0、项目存在且收付方向与行一致（配置错方向会让归集口径串收付） */
+    private void validateLines(List<TrFundPlanLine> lines) {
+        for (TrFundPlanLine l : lines) {
+            if (!"IN".equals(l.getDirection()) && !"OUT".equals(l.getDirection())) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "明细行收付方向必须为 IN（收）或 OUT（付）");
+            }
+            if (l.getAmount() == null || l.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "明细行金额必须大于 0");
+            }
+            if (l.getFundProjectId() != null) {
+                MdFundProject p = fundProjectMapper.selectById(l.getFundProjectId());
+                if (p == null) {
+                    throw new BizException(ErrorCode.PARAM_INVALID, "资金计划项目不存在: " + l.getFundProjectId());
+                }
+                if (p.getDirection() != null && !p.getDirection().equals(l.getDirection())) {
+                    throw new BizException(ErrorCode.PARAM_INVALID,
+                            "资金计划项目「" + p.getProjectName() + "」方向为 " + p.getDirection() + "，与明细行方向不一致");
+                }
+            }
+        }
+    }
+
+    private void insertLines(Long planId, List<TrFundPlanLine> lines) {
+        int no = 1;
+        LocalDateTime now = LocalDateTime.now();
+        for (TrFundPlanLine l : lines) {
+            l.setId(null);
+            l.setPlanId(planId);
+            l.setTenantId(TenantContext.getTenantId());
+            l.setLineNo(no++);
+            // 实际数只允许回写腿写入，编制入参携带的一律清零（防注入假执行数）
+            l.setActualAmount(BigDecimal.ZERO);
+            l.setCreateTime(now);
+            l.setUpdateTime(now);
+            lineMapper.insert(l);
+        }
+    }
+
+    private BigDecimal sumByDirection(List<TrFundPlanLine> lines, String direction) {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (TrFundPlanLine l : lines) {
+            if (direction.equals(l.getDirection()) && l.getAmount() != null) {
+                sum = sum.add(l.getAmount());
+            }
+        }
+        return sum;
     }
 
     public PageResult<TrFundPlan> page(long pageNum, long pageSize, String period, String status) {
@@ -303,7 +412,33 @@ public class TrFundPlanService {
         }
         qw.orderByDesc(TrFundPlan::getId);
         Page<TrFundPlan> p = mapper.selectPage(Page.of(pageNum, pageSize), qw);
+        enrichLineStats(p.getRecords());
         return PageResult.of(p.getRecords(), p.getTotal(), pageNum, pageSize);
+    }
+
+    /** 列表回填明细行数与行归集实际数（计划-执行差异列取数；一次 in 查询按页聚合，不逐行查） */
+    private void enrichLineStats(List<TrFundPlan> records) {
+        if (records == null || records.isEmpty()) return;
+        List<Long> ids = records.stream().map(TrFundPlan::getId).toList();
+        List<TrFundPlanLine> all = lineMapper.selectList(
+                new LambdaQueryWrapper<TrFundPlanLine>().in(TrFundPlanLine::getPlanId, ids));
+        Map<Long, List<TrFundPlanLine>> byPlan = new LinkedHashMap<>();
+        for (TrFundPlanLine l : all) {
+            byPlan.computeIfAbsent(l.getPlanId(), k -> new ArrayList<>()).add(l);
+        }
+        for (TrFundPlan plan : records) {
+            List<TrFundPlanLine> ls = byPlan.getOrDefault(plan.getId(), List.of());
+            plan.setLineCount(ls.size());
+            BigDecimal inActual = BigDecimal.ZERO;
+            BigDecimal outActual = BigDecimal.ZERO;
+            for (TrFundPlanLine l : ls) {
+                BigDecimal a = l.getActualAmount() == null ? BigDecimal.ZERO : l.getActualAmount();
+                if ("IN".equals(l.getDirection())) inActual = inActual.add(a);
+                else outActual = outActual.add(a);
+            }
+            plan.setLineIncomeActual(inActual);
+            plan.setLineOutcomeActual(outActual);
+        }
     }
 
     // 状态机：APPROVED→PAID→CLOSED→ARCHIVED

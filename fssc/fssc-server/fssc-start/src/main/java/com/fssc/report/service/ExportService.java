@@ -139,6 +139,77 @@ public class ExportService {
     }
 
     /**
+     * 导出对公预付待冲销（汇总/明细两态，列名/列序与报表工作台「对公待冲销」页签逐字一致）。
+     * 范围规则与同文件 exportDeptRanking 一致：公司维经 OrgGuard，部门/本人维经 reportScopeArgs。
+     */
+    @DataScope("对公待冲销导出数据范围")
+    public byte[] exportPrepayOffset(String mode) {
+        Long mine = orgGuard.enforceCompany();
+        ScopeArgs sc = reportScopeArgs();
+        boolean detail = "detail".equalsIgnoreCase(mode);
+        List<Map<String, Object>> rows = detail
+                ? reportMapper.prepayOffsetDetail(null, mine, sc.deptIds() == null ? null : List.copyOf(sc.deptIds()), sc.userId())
+                : reportMapper.prepayOffsetSummary(mine, sc.deptIds() == null ? null : List.copyOf(sc.deptIds()), sc.userId());
+        try (XSSFWorkbook wb = new XSSFWorkbook()) {
+            Sheet sheet = wb.createSheet("对公待冲销");
+            String[] heads = detail
+                    ? new String[]{"单号", "往来单位", "申请人", "申请日期", "预付金额", "已冲销金额", "待冲销余额", "状态", "凭证号", "阶段"}
+                    : new String[]{"往来单位", "单据数", "预付金额", "已冲销金额", "在途未冲销", "已记账未冲销", "待冲销余额"};
+            Row head = sheet.createRow(0);
+            for (int i = 0; i < heads.length; i++) {
+                head.createCell(i).setCellValue(heads[i]);
+            }
+            int r = 1;
+            for (Map<String, Object> m : rows) {
+                Row row = sheet.createRow(r++);
+                if (detail) {
+                    row.createCell(0).setCellValue(str(m.get("billNo")));
+                    row.createCell(1).setCellValue(str(m.get("customerName")));
+                    row.createCell(2).setCellValue(str(m.get("applyUserName")));
+                    row.createCell(3).setCellValue(str(m.get("applyDate")));
+                    row.createCell(4).setCellValue(toDouble(m.get("prepayAmount")));
+                    row.createCell(5).setCellValue(toDouble(m.get("offsetAmount")));
+                    row.createCell(6).setCellValue(toDouble(m.get("balance")));
+                    row.createCell(7).setCellValue(billStatusLabel(str(m.get("status"))));
+                    row.createCell(8).setCellValue(str(m.get("voucherNo")));
+                    row.createCell(9).setCellValue("POSTED".equals(m.get("offsetStage")) ? "已记账" : "在途");
+                } else {
+                    row.createCell(0).setCellValue(str(m.get("customerName")));
+                    row.createCell(1).setCellValue(toLong(m.get("billCnt")));
+                    row.createCell(2).setCellValue(toDouble(m.get("prepayAmount")));
+                    row.createCell(3).setCellValue(toDouble(m.get("offsetAmount")));
+                    row.createCell(4).setCellValue(toDouble(m.get("inTransitAmount")));
+                    row.createCell(5).setCellValue(toDouble(m.get("postedAmount")));
+                    row.createCell(6).setCellValue(toDouble(m.get("balance")));
+                }
+            }
+            return toBytes(wb);
+        } catch (IOException e) {
+            throw new RuntimeException("导出对公待冲销失败", e);
+        }
+    }
+
+    /** 单据状态中文（与前端 constants/billStatus.js 同义），未收录的码原样输出 */
+    private String billStatusLabel(String code) {
+        return switch (code == null ? "" : code) {
+            case "DRAFT" -> "草稿";
+            case "SUBMITTED" -> "已提交";
+            case "APPROVING" -> "审批中";
+            case "APPROVED" -> "已审批";
+            case "PAID" -> "已付款";
+            case "POSTED" -> "已记账";
+            case "ARCHIVED" -> "已归档";
+            case "COMPLETED" -> "已完成";
+            case "REJECTED" -> "已驳回";
+            case "VOID" -> "已作废";
+            case "WITHDRAWN" -> "已撤回";
+            case "CLOSED" -> "已关闭";
+            case "TERMINATED" -> "已终止";
+            default -> code == null ? "" : code;
+        };
+    }
+
+    /**
      * 部门/本人两维的数据范围入参，规则与 {@code DashboardService.scopeArgs}、
      * {@code ReportQueryController.resolveScope} 一致：1/2 档不收窄；3 档取本部门及以下；
      * 4 档只取本部门；5 档取本人（无本人维时由调用方降级公司）。

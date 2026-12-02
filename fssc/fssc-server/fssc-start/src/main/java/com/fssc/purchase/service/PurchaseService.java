@@ -401,6 +401,19 @@ public class PurchaseService {
     /** @param receivableOnly 收货选单用：只出「审批通过/已开票且有剩余可收金额」的订单 */
     public PageResult<PoOrder> orderPage(long pageNum, long pageSize, String keyword, String status,
                                          boolean receivableOnly) {
+        return orderPage(pageNum, pageSize, keyword, status, receivableOnly, null);
+    }
+
+    /**
+     * @param contractId 合同详情页反查用：只出挂在该合同下的 PO。
+     *
+     * <p><b>为什么从 PO 侧反查而不是给合同加 po_id</b>：一份框架合同对应多张 PO，
+     * 合同表若存单个 po_id 只能记"其中一张"，反而制造错误的 1:1 幻觉；
+     * 而 {@code po_order.contract_id} 本来就有（建 PO 时选合同），
+     * 关系天然在 N 侧，合同详情按它反查即可，不需要任何 DDL 与回写规则。</p>
+     */
+    public PageResult<PoOrder> orderPage(long pageNum, long pageSize, String keyword, String status,
+                                         boolean receivableOnly, Long contractId) {
         LambdaQueryWrapper<PoOrder> qw = new LambdaQueryWrapper<>();
         // 逻辑删除行不出现在列表（PoOrder 未用 @TableLogic，显式过滤）
         qw.eq(PoOrder::getDelFlag, 0);
@@ -408,6 +421,7 @@ public class PurchaseService {
             qw.and(w -> w.like(PoOrder::getPoNo, keyword).or().like(PoOrder::getSupplierName, keyword));
         }
         if (status != null && !status.isBlank()) qw.eq(PoOrder::getStatus, status);
+        if (contractId != null) qw.eq(PoOrder::getContractId, contractId);
         if (receivableOnly) {
             qw.in(PoOrder::getStatus, RECEIVABLE_PO_STATUS);
             qw.apply("amount > IFNULL(received_amount, 0)");

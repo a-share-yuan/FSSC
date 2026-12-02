@@ -7,6 +7,7 @@ import com.fssc.audit.service.AuditTrailService;
 import com.fssc.common.core.ErrorCode;
 import com.fssc.common.core.PageResult;
 import com.fssc.common.exception.BizException;
+import com.fssc.framework.org.OrgGuard;
 import com.fssc.framework.security.DataScopeKit;
 import com.fssc.framework.security.LoginUser;
 import com.fssc.framework.security.UserContext;
@@ -83,6 +84,8 @@ public class PurReturnService {
     private final SupplierReconDiffMapper supplierReconDiffMapper;
     /** 供应商解析：vendor_code → md_supplier（对账单以 supplier_id 挂账） */
     private final MdSupplierMapper mdSupplierMapper;
+    /** 组织守卫：建单/改单把「所属公司」收成登录人可写范围并强制非空，避免单子存到看不见的公司 */
+    private final OrgGuard orgGuard;
     /** company_code/company_name 按 company_id 补充（原两列恒 NULL） */
     private final SysCompanyMapper sysCompanyMapper;
     /** 明细 uom/source_line_id 回填，来源＝采购订单行（源单是收货单时经 po_receipt.po_id 定位） */
@@ -108,6 +111,8 @@ public class PurReturnService {
             r.setReturnMode(PurReturn.MODE_REFUND);
         }
         assertVendorInMaster(r);
+        // 所属公司：越权/空值在此办结（与销售退货统一规则，见 OrgGuard#resolveWritableCompany）
+        r.setCompanyId(orgGuard.resolveWritableCompany(r.getCompanyId()));
         fillCompanyCoords(r);
         fillSourceDocId(r);
         List<PurReturnLine> lines = normalizeLines(r);
@@ -147,6 +152,9 @@ public class PurReturnService {
             throw new BizException(ErrorCode.PARAM_INVALID, "退货日期必填");
         }
         assertVendorInMaster(r);   // （与 create 同校验：编辑改代码同样要现有）
+        // 改单：原单先判可见性，新值再走写侧归属
+        orgGuard.assertVisible(old.getCompanyId(), old.getCreateBy());
+        r.setCompanyId(orgGuard.resolveWritableCompany(r.getCompanyId()));
         fillCompanyCoords(r);
         fillSourceDocId(r);
         List<PurReturnLine> lines = normalizeLines(r);

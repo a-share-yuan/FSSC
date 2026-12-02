@@ -77,7 +77,7 @@ public class GlProfitCarryService {
      * 执行损益结转：对 公司+期间 的损益类科目生成并过账结转凭证，回写最近一条月结记录的 voucher_no（如有）。
      *
      * @param period 会计期间 yyyyMM
-     * @param companyId 结转公司（空则取当前登录人的纳税主体，不再回退公司 1）
+     * @param companyId 结转公司（空则 1，与月结 close 同一规则）
      * @return 结转结果摘要（voucherId/voucherNo/期间/借方合计/贷方合计/结转科目数）
      */
     @Transactional(rollbackFor = Exception.class)
@@ -88,7 +88,7 @@ public class GlProfitCarryService {
         int year = Integer.parseInt(period.substring(0, 4));
         int month = Integer.parseInt(period.substring(4, 6));
         Long tenantId = TenantContext.getTenantId();
-        Long comp = companyId != null ? companyId : UserContext.requireCompanyId();
+        Long comp = companyId != null ? companyId : 1L;
         orgGuard.assertVisible(comp, null);
 
         // 期间态前置校验——已关账(CLOSED)期间直接早退。原实现把 glService.balance 全量损益

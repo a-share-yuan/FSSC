@@ -57,7 +57,7 @@ public class QxyGatewayOcrChannel implements OcrChannel {
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
-    /** 网关内部请求头（与 InvoiceGateway 的 ApiKeyFilter 对齐） */
+    /** 网关内部门禁请求头（与 InvoiceGateway 的 ApiKeyFilter 对齐） */
     public static final String API_KEY_HEADER = "X-Gateway-Api-Key";
 
     private final SysConfigMapper configMapper;

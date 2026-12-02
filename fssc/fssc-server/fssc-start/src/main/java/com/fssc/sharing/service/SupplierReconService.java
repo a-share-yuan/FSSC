@@ -67,6 +67,8 @@ public class SupplierReconService {
     private final MdSupplierMapper supplierMapper;
     private final WfEngineFacade wfEngineFacade;
     private final NumberRuleService numberRuleService;
+    /** 商超权威金额回传（对账单确认即金额锁定，是回传的唯一真实触发点之一）。 */
+    private final com.fssc.linku.market.SettlementAmountPushService settlementAmountPushService;
 
     // 对账单生成
 
@@ -426,6 +428,9 @@ public class SupplierReconService {
                 log.error("对账单 {} 发起审批流失败: {}", reconId, ex.getMessage(), ex);
                 throw ex;  // 流程发起失败必须抛出去，不能静默降级成没有流程的孤儿单
             }
+            // 确认 = 金额锁定 ⇒ 若已绑定商超统一结算单，提交后回传权威金额。
+            // 未绑定 / 未配密钥时由推送服务自行跳过或记录 FAILED，不影响本次确认。
+            settlementAmountPushService.pushAfterCommit(reconId);
         }
     }
 

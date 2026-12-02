@@ -33,7 +33,9 @@
           <el-table-column prop="remark" label="备注" min-width="120"  sortable />
           <el-table-column label="操作" width="300" fixed="right">
             <template #default="{ row }">
-              <el-button link size="small" type="primary" @click="openTrace(row)">追溯</el-button>
+              <!-- 批次未绑定业务单据时不能把批次 id 当单据主键去查全链路（会报「exp_bill 中不存在该主键」） -->
+              <el-button link size="small" type="primary" :disabled="!row.bizId"
+                         :title="row.bizId ? '' : '该批次未绑定业务单据，无法追溯'" @click="openTrace(row)">追溯</el-button>
               <template v-if="row.reviewStatus === 'PENDING'">
                 <el-button link size="small" type="success" @click="evaluate(row, 'OK')">通过</el-button>
                 <el-button link size="small" type="warning" @click="evaluate(row, 'RE_COLLECT')">整单重采集</el-button>

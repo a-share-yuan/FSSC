@@ -55,6 +55,26 @@ public class DeliveryService {
     private final SysCompanyMapper sysCompanyMapper;
 
     /**
+     * 交单登记 / 条码补打的单据候选（D-G8-02 修复）。
+     *
+     * <p>原先前端两处搜索都调「我的单据」（myPage，按 apply_user_id 过滤），
+     * 签收/出纳岗看到的永远是自己的单，无法为别人经手的单据登记交付单或补打条码。
+     * 实物流作业面本就是跨制单人的共享岗位，这里按「非草稿、非作废」返回可交付单据，
+     * 权限由控制器 {@code sharing:delivery:pending} 门控（与签收中心同权）。</p>
+     */
+    public PageResult<ExpBill> pageBillCandidates(long pageNum, long pageSize, String keyword) {
+        LambdaQueryWrapper<ExpBill> qw = new LambdaQueryWrapper<>();
+        qw.ne(ExpBill::getStatus, "DRAFT").ne(ExpBill::getStatus, "CANCELLED");
+        if (keyword != null && !keyword.isBlank()) {
+            String kw = keyword.trim();
+            qw.and(w -> w.like(ExpBill::getBillNo, kw).or().like(ExpBill::getTitle, kw));
+        }
+        qw.orderByDesc(ExpBill::getId);
+        Page<ExpBill> p = expBillMapper.selectPage(Page.of(pageNum, pageSize), qw);
+        return PageResult.of(p.getRecords(), p.getTotal(), pageNum, pageSize);
+    }
+
+    /**
      * 判定单据是否需要实物签收：
      * 无纸化单据（paperless=Y）免实物；档案非集中管理公司（archive_mode=NON_CENTRAL）整段实物流不发生；
      * 其余（N/未设，含纸质交单传统模式）需签收。

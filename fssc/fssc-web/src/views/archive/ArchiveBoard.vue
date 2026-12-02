@@ -35,6 +35,10 @@
           <!-- 本列的数据源只有裸 archive_id，靠"当前 tab 恰好加载过的那页档案"
                本地 join 会恒退化成 #ID ⇒ 档案编码列空相。故走档案目录回落（archiveLabel→findArchiveRow），
                出的是真 archive_no（号在 archive_no 列，冗余列 archive_code 只是它的镜像）。 -->
+          <!-- 调阅申请单号（V1.6.135 前的历史行只有主键，回落显示 id） -->
+          <el-table-column label="申请编号" width="160" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.accessNo || row.id }}</template>
+          </el-table-column>
           <el-table-column label="档案号" min-width="140" show-overflow-tooltip>
             <template #default="{ row }">{{ archiveLabel(row.archiveId) }}</template>
           </el-table-column>
@@ -59,7 +63,7 @@
           <el-table-column label="授权时间" width="160" sortable>
             <template #default="{ row }">{{ formatDateTime(row.approvedAt || row.accessedAt) || '—' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="170" fixed="right">
+          <el-table-column label="操作" width="230" fixed="right">
             <!-- 审批动作统一走下方「批准 / 驳回」（显式传 decision、按 PENDING 判定）。
                  InlineActions 上不能再挂一份 approve/reject：不传 decision 会让点通过=驳回。
                  该组件的 showApprove/showReject 默认为 true，故必须显式关掉，
@@ -70,6 +74,11 @@
               <el-button v-if="canApproveAccess && row.approvalStatus === 'PENDING'" link size="small" type="danger" @click="approveAccess(row, false)">驳回</el-button>
               <!-- 批准过后才谈得上授予访问；已实际取阅（accessed_at 落值）则不再给入口 -->
               <el-button v-if="canApproveAccess && row.approvalStatus === BillStatus.APPROVED && !row.accessedAt" link size="small" type="warning" @click="grantAccess(row)">授予</el-button>
+              <!-- 借阅取阅入口（P3-06）：只在已批准时出现，未批先看＝绕过审批。
+                   走 archive-access 自己的端点（授权凭证是调阅申请），不要求 compliance:archive:list，
+                   否则为了这个按钮给申请人补档案岗权限＝全库可读，借阅审批就白批了。 -->
+              <el-button v-if="row.approvalStatus === BillStatus.APPROVED" link size="small" type="primary"
+                         :loading="busy('access-files-' + row.id)" @click="viewAccessFiles(row)">查看档案</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -1468,6 +1477,38 @@ async function viewVolumeFiles(row) {
         }
       })
       fileViewer.value?.open(ids, `卷内文件 - ${archiveRealNo(row) || `档案 ${row.id}`}`, opts)
+    } catch (e) { ElMessage.error(e.message) }
+  })
+}
+
+/**
+ * 借阅取阅（P3-06）：用「调阅申请」当授权凭证打开卷内文件。
+ *
+ * <p>与档案岗的 viewVolumeFiles 共用同一个 FileViewer，只是清单与取流换成 archive-access 自己的端点：
+ * 申请人通常没有 compliance:archive:list，走档案岗端点必 4030；而给他补这个权限＝全库可读，
+ * 借阅审批就失去意义。</p>
+ *
+ * <p>首次打开时后端会落 accessed_at（取阅留痕），列表刷新后该行的「授予」按钮自然消失。</p>
+ */
+async function viewAccessFiles(row) {
+  await runLocked('access-files-' + row.id, async () => {
+    try {
+      const files = await fmApi.archiveAccessFiles(row.id)
+      const list = (files || []).filter((f) => f && f.fileId !== null && f.fileId !== undefined)
+      if (!list.length) { ElMessage.info(t('archive.main.No')); return }
+      const opts = {}
+      const ids = []
+      list.forEach((f) => {
+        if (ids.some((x) => String(x) === String(f.fileId))) return
+        ids.push(f.fileId)
+        opts[f.fileId] = {
+          name: f.fileName || `文件 ${f.fileId}`,
+          tokenProvider: (fileId) => fmApi.archiveAccessFileToken(row.id, fileId),
+        }
+      })
+      fileViewer.value?.open(ids, `调阅档案 - ${archiveLabel(row.archiveId) || `申请 ${row.id}`}`, opts)
+      // 取阅会写 accessed_at，回读列表让「授权时间」列与按钮状态跟库一致
+      loadAccess()
     } catch (e) { ElMessage.error(e.message) }
   })
 }

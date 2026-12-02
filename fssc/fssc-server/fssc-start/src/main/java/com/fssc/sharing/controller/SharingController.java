@@ -171,13 +171,32 @@ public class SharingController {
                                                      // 表头排序透传（前端 sortable="custom" → orderBy/order）。
                                                      // 缺这两个参数时跨页排序契约断裂：排序仅作用当前页、翻页即丢。
                                                      @RequestParam(required = false) String orderBy,
-                                                     @RequestParam(required = false) String order) {
+                                                     @RequestParam(required = false) String order,
+                                                     // 关键字（P2-09）：凭证号/摘要包含即命中。
+                                                     // 台账原先只能按状态与期间筛，查「某张单的凭证」只能翻页肉眼找。
+                                                     @RequestParam(required = false) String keyword) {
         PageResult<OpVoucher> page = voucherService.page(query.getPageNum(), query.getPageSize(), status, sourceType,
-                companyId, periodYear, periodMonth, orderBy, order, billId);
+                companyId, periodYear, periodMonth, orderBy, order, billId, keyword);
         // 读侧打标"资金指令未下发"（payLegUnsettled）——已记账但款未付出的历史付款环节凭证
         // 保持不动账，只在凭证台账明示注记；纯只读，不改 status、不写库、不拦记账（记账校验仍是 assertPaymentLegSettled）。
         voucherAutoPostService.fillPayLegUnsettledFlag(page.getList());
         return Result.success(page);
+    }
+
+    /**
+     * 凭证台账借贷合计（DEF-06：46 张已过账凭证原先只能逐行手工求和）。
+     * 筛选参数与 /voucher/page 完全同名同义，口径由后端同一份 buildFilter 保证，不会漂移。
+     */
+    @RequiresPerm("sharing:voucher:list")
+    @GetMapping("/voucher/summary")
+    public Result<Map<String, Object>> voucherSummary(@RequestParam(required = false) String status,
+                                                      @RequestParam(required = false) String sourceType,
+                                                      @RequestParam(required = false) Long companyId,
+                                                      @RequestParam(required = false) Integer periodYear,
+                                                      @RequestParam(required = false) Integer periodMonth,
+                                                      @RequestParam(required = false) Long billId,
+                                                      @RequestParam(required = false) String keyword) {
+        return Result.success(voucherService.summary(status, sourceType, companyId, periodYear, periodMonth, billId, keyword));
     }
 
     /**

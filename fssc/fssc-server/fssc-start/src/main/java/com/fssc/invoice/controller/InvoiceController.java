@@ -11,18 +11,26 @@ import com.fssc.framework.security.annotation.RequiresFeature;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import com.fssc.invoice.entity.InvBillInvoice;
 import com.fssc.invoice.entity.InvInvoice;
+import com.fssc.invoice.service.InvoiceCertifyExcelService;
 import com.fssc.invoice.service.InvoiceService;
 import com.fssc.framework.datasource.FsscDataSource;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.math.BigDecimal;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -34,6 +42,9 @@ import java.util.Map;
 public class InvoiceController {
 
     private final InvoiceService invoiceService;
+    private final InvoiceCertifyExcelService invoiceCertifyExcelService;
+    /** OPT-23：旧 /correct 直改入口转建变更申请（改值只在审批收尾一条腿） */
+    private final com.fssc.invoice.service.InvChangeRequestService invChangeRequestService;
 
     @RequiresPerm("inv:create")
     @OperLog(module = "INVOICE", operType = "INSERT", desc = "录入发票")
@@ -93,14 +104,14 @@ public class InvoiceController {
     }
 
     /**
-     * 进项「发票补录」金额更正（出口）：票号上有唯一键，录错额后作废也重录不回来，
-     * 故给一张未被勾稽引用的进项票一个改额通道。鉴权走专码 inv:correct（与 inv:void/inv:unbind 同批授予）。
+     * 进项「发票补录」金额更正（OPT-23 收口）：不再直接改值，转建发票变更申请并发起 INV_CHANGE 审批，
+     * 审批通过后由收尾动作生效改额。保留端点与 inv:correct 鉴权，旧调用方契约（Result&lt;Void&gt;）不变。
      */
     @RequiresPerm("inv:correct")
-    @OperLog(module = "INVOICE", operType = "UPDATE", desc = "进项补录票金额更正")
+    @OperLog(module = "INVOICE", operType = "UPDATE", desc = "进项补录票金额更正（转变更审批）")
     @PostMapping("/correct")
     public Result<Void> correctEntry(@RequestBody InvoiceCorrectReq req) {
-        invoiceService.correctEntry(req.getInvoiceId(), req.getNetAmount(), req.getTaxAmount(),
+        invChangeRequestService.apply(req.getInvoiceId(), req.getNetAmount(), req.getTaxAmount(),
                 req.getAmount(), req.getReason());
         return Result.success();
     }
@@ -175,10 +186,50 @@ public class InvoiceController {
                                                String invoiceNo, String invoiceCode, String sellerName,
                                                String invoiceDateFrom, String invoiceDateTo,
                                                String scanDateFrom, String scanDateTo, String billNo,
-                                               String verifyStatus, String certifyStatus, String direction) {
+                                               String verifyStatus, String certifyStatus, String direction,
+                                               String medium) {
         return Result.success(invoiceService.page(query.getPageNum(), query.getPageSize(), keyword,
                 invoiceNo, invoiceCode, sellerName, invoiceDateFrom, invoiceDateTo,
-                scanDateFrom, scanDateTo, billNo, verifyStatus, certifyStatus, direction));
+                scanDateFrom, scanDateTo, billNo, verifyStatus, certifyStatus, direction, medium));
+    }
+
+    /** 实物发票台账登记/维护：介质＋到期日＋保管状态备注 */
+    @RequiresPerm("inv:create")
+    @OperLog(module = "INVOICE", operType = "UPDATE", desc = "实物发票台账登记")
+    @PostMapping("/physical/register")
+    public Result<Void> registerPhysical(@RequestBody PhysicalRegisterReq req) {
+        invoiceService.registerPhysical(req.getInvoiceId(), req.getMedium(), req.getExpireDate(), req.getRemark());
+        return Result.success();
+    }
+
+    @Data
+    public static class PhysicalRegisterReq {
+        private Long invoiceId;
+        /** PAPER纸质 / DIGITAL数电 */
+        private String medium;
+        /** 认证/抵扣到期日 yyyy-MM-dd，可空（清空传空串） */
+        private String expireDate;
+        /** 保管状态备注（追加留痕） */
+        private String remark;
+    }
+
+    /**
+     * 批量自动匹配：未勾稽进项发票按容差规则跑候选单据，唯一命中自动勾稽、多命中入待确认清单。
+     * body: {"invoiceIds": [可选，缺省取全部未占用进项票], "billType": "可选 PAY/CLAIM…"}
+     */
+    @RequiresPerm("inv:bind")
+    @OperLog(module = "INVOICE", operType = "UPDATE", desc = "发票批量自动匹配")
+    @PostMapping("/auto-match")
+    public Result<Map<String, Object>> autoMatch(@RequestBody(required = false) AutoMatchReq req) {
+        return Result.success(invoiceService.autoMatch(
+                req == null ? null : req.getInvoiceIds(),
+                req == null ? null : req.getBillType()));
+    }
+
+    @Data
+    public static class AutoMatchReq {
+        private List<Long> invoiceIds;
+        private String billType;
     }
 
     // 进项发票全生命周期
@@ -208,6 +259,30 @@ public class InvoiceController {
     @PostMapping("/certify/transfer-out")
     public Result<Integer> transferOut(@RequestBody IdsReq req) {
         return Result.success(invoiceService.transferOut(req.getIds(), req.getReason()));
+    }
+
+    /** 认证结果导入模板下载 xlsx */
+    @RequiresFeature("FSSC_TAX")
+    @RequiresPerm("inv:certify")
+    @GetMapping("/certify/import-template")
+    public void certifyImportTemplate(HttpServletResponse response) throws IOException {
+        byte[] data = invoiceCertifyExcelService.template();
+        response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        String name = URLEncoder.encode("认证结果导入模板.xlsx", StandardCharsets.UTF_8);
+        response.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + name);
+        response.setContentLength(data.length);
+        try (OutputStream out = response.getOutputStream()) {
+            out.write(data);
+        }
+    }
+
+    /** 认证结果 Excel 导入：按发票代码+号码回写认证状态/所属期/认证日期，逐行报错 */
+    @RequiresFeature("FSSC_TAX")
+    @RequiresPerm("inv:certify")
+    @OperLog(module = "INVOICE", operType = "UPDATE", desc = "认证结果Excel导入")
+    @PostMapping("/certify/import")
+    public Result<InvoiceCertifyExcelService.ImportResult> certifyImport(@RequestParam("file") MultipartFile file) {
+        return Result.success(invoiceCertifyExcelService.importCertify(file));
     }
 
     /** 票账比对·增值税申报汇总（销项 − 认证进项 = 应纳增值税） */

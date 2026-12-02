@@ -43,6 +43,14 @@ public class ReportExportController {
         write(response, exportService.exportBudgetExecution(), "预算执行率.xlsx");
     }
 
+    /** 对公预付待冲销：mode=summary（缺省）按往来单位汇总 / mode=detail 逐单明细 */
+    @RequiresPerm("report:export")
+    @GetMapping("/prepay-offset")
+    public void exportPrepayOffset(@RequestParam(required = false, defaultValue = "summary") String mode,
+                                   HttpServletResponse response) throws IOException {
+        write(response, exportService.exportPrepayOffset(mode), "对公待冲销.xlsx");
+    }
+
     private void write(HttpServletResponse response, byte[] data, String fileName) throws IOException {
         response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
         String name = URLEncoder.encode(fileName, StandardCharsets.UTF_8);

@@ -35,7 +35,7 @@
 --  sys_menu id 225「还款管理 /expense/repay」的 perms 为 NULL＝整页不受任何权限码约束；
 --  ${approver} 由请求参数自报（本轮已随 Task_1 出链清零，但 submit 接口仍可传该参数给其它 bizType，属报销族同型遗留）；
 --  借款的"付款"与"账务"其实不在这条流程里：审批通过后 SharingService:255-258 另派作业链「合规审核→资金支付→账务处理」，
---     其认领/完成是两个粗粒度权限码 sharing:task:receive / sharing:task:finish（SharingController:49/57，实测各授 7 个角色
+--     其认领/完成门禁是两个粗粒度权限码 sharing:task:receive / sharing:task:finish（SharingController:49/57，实测各授 7 个角色
 --     CASHIER/FIN_AUDIT/FIN_GL/FSSC_AUDITOR/FSSC_SUPERVISOR/SCAN_STAFF/SHARING_SUPPORT），既不区分环节类型也不区分单据类型，
 --     finish() 无第二人复核 ⇒ 连扫描岗都能认领并完成借款的"资金支付"环节（这是 LOAN.Task_11 留池不删的理由）；
 --  先核销债权、后确认到账（见 ③），且 ExpenseBillService.markPaid（第 1244 行）在借款链上零调用方 ⇒ LOAN 单永不进 PAID；

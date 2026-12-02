@@ -36,6 +36,7 @@ export default [
   { path: 'system/wf-event-action', component: () => import('../../views/workflow/WfEventActionConfig.vue'), meta: { title: i18n.global.t('workflow.wfEventAction.Workflow') } },
   // OCR通道配置已合并至「外部接口配置」→ OCR 通道设置 Tab
   { path: 'system/ext-interface', component: () => import('../../views/system/ExtInterfaceConfig.vue'), meta: { title: '外部接口配置' } },
+  { path: 'system/ext-sync', component: () => import('../../views/system/ExtSync.vue'), meta: { title: '组织人员同步' } },
   { path: 'system/integration-logs', component: () => import('../../views/system/IntegrationLogs.vue'), meta: { title: '集成调用日志' } },
   // 主数据
   { path: 'master/currency', component: () => import('../../views/master/MasterConfigTable.vue'), props: { configKey: 'currency' }, meta: { title: '币种管理' } },

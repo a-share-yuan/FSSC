@@ -134,7 +134,10 @@ public class MdAssetService {
         if (e.getOriginalAmount() == null) e.setOriginalAmount(ZERO);
         if (e.getResidualValue() == null) e.setResidualValue(ZERO);
         computeDepr(e);
-        if (e.getStatus() == null) e.setStatus("INIT");
+        if (e.getStatus() == null || "INIT".equals(e.getStatus())) {
+            // 建档即发起 FA_ADD，状态应与事实一致；原实现留 INIT，列表显示「草拟」误导（G5 缺陷 D-G5-04）
+            e.setStatus("APPROVING");
+        }
         // 登记人必须显式赋值：本表既有 FieldFill.INSERT 字段会让 FsscMetaObjectHandler 在 createBy 为 null 时补 0L 而非 NULL，0 是无效用户 id、deny_self 取到它就永不命中
         e.setCreateBy(userId());
         mapper.insert(e);

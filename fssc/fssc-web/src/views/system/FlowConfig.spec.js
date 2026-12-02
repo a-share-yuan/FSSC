@@ -62,7 +62,7 @@ import FlowConfig from './FlowConfig.vue'
  * 回归：用户 Y009394 打开「流程管理」(/expense/flow) 后连报
  * "无该功能/按钮权限：缺少权限：wf:instance:list"（2 次）与 "wf:node:list"（2 次）。
  *
- * 根因：本页是六页签聚合页，菜单 104 只挂了 wf:model:list 一个码，
+ * 根因：本页是六页签聚合页，菜单 104 只挂了 wf:model:list 一个门禁码，
  * 但 selectModel() 会无条件 Promise.all 拉取 节点/绑定/实例/委托 四份数据，
  * 各自需要 wf:node:list / wf:config:list / wf:instance:list / wf:delegate:list。
  * 修复后：按各页签真实权限码门控，无权限则不发请求（且隐藏页签）。

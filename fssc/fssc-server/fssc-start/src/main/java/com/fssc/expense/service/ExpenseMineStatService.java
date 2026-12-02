@@ -44,6 +44,7 @@ import java.util.Map;
 public class ExpenseMineStatService {
 
     private final ExpBillMapper expBillMapper;
+    private final LoanBalanceService loanBalanceService;
 
     /**
      * 借款"未冲销完毕"的状态面。
@@ -84,7 +85,10 @@ public class ExpenseMineStatService {
         Map<String, Object> byAgent = sumRow(u.getUserId(), true);
 
         MineStat s = new MineStat();
-        s.setLoanBalance(toDecimal(byApply.get("loan_bal")).add(toDecimal(byAgent.get("loan_bal"))));
+        // 期初借款只并入金额口径、不并入"借款笔数"（方案 OPT-02：期初行不产生单据）。
+        // 期初余额取剩余口径（balance − 已核销哨兵流水），与台账/额度校验共用同一实现。
+        s.setLoanBalance(toDecimal(byApply.get("loan_bal")).add(toDecimal(byAgent.get("loan_bal")))
+                .add(loanBalanceService.initialBalance(u.getUserId())));
         s.setLoanCount(toLong(byApply.get("loan_cnt")) + toLong(byAgent.get("loan_cnt")));
         s.setInTransitCount(toLong(byApply.get("transit_cnt")) + toLong(byAgent.get("transit_cnt")));
         s.setRejectedCount(toLong(byApply.get("rejected_cnt")) + toLong(byAgent.get("rejected_cnt")));

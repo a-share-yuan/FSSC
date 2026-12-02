@@ -63,6 +63,23 @@ public class LinkuOpenGuard {
      */
     public Result<Object> guard(HttpServletRequest req, HttpServletResponse resp, String rawBody,
                                 String defaultEventType, LinkuAction action) {
+        return guard(req, resp, rawBody, defaultEventType,
+                props.effectiveSecret(), props.secretHint(), props.maxSkewSeconds(), action);
+    }
+
+    /**
+     * 通道参数化重载：同一套「验签 → 去重 → 执行 → 审计」实现，供不同入站通道复用不同密钥。
+     *
+     * <p>用于商超通道 {@code /api/open/linku-market/**}（{@code fssc.linku-market.secret}），
+     * 与 BCP 通道 {@code /api/open/linku/**}（{@code fssc.linku.secret}）物理隔离：
+     * 任一侧轮换密钥都不影响另一侧，但验签算法、去重键、审计表完全一致。</p>
+     *
+     * @param secret      本通道生效密钥；空 ⇒ fail-closed 401
+     * @param secretHint  密钥缺失时的运维提示（不含密钥值）
+     */
+    public Result<Object> guard(HttpServletRequest req, HttpServletResponse resp, String rawBody,
+                                String defaultEventType, String secret, String secretHint,
+                                long maxSkewSeconds, LinkuAction action) {
         long start = System.currentTimeMillis();
         String eventType = req.getHeader("X-BCP-Event-Type");
         if (!StringUtils.hasText(eventType)) {
@@ -77,17 +94,17 @@ public class LinkuOpenGuard {
         Long supplierId = asLong(body.get("supplierId"));
 
         // 0) 密钥未注入：fail-closed，拒绝全部请求且不落审计
-        if (!props.hasSecret()) {
+        if (!StringUtils.hasText(secret)) {
             resp.setStatus(401);
             log.warn("[LinkU开放接口] 拒绝请求（密钥未配置） ip={} eventType={} uri={}",
                     req.getRemoteAddr(), eventType, req.getRequestURI());
-            return Result.fail(401, "LINKU_OPEN_DISABLED|" + props.secretHint());
+            return Result.fail(401, "LINKU_OPEN_DISABLED|" + secretHint);
         }
 
         // 1) HMAC 验签 + 时间窗
-        InboundCallbackVerifier.Result sig = verifier.verify(props.effectiveSecret(),
+        InboundCallbackVerifier.Result sig = verifier.verify(secret,
                 req.getHeader("X-BCP-Timestamp"), req.getHeader("X-BCP-Signature"),
-                rawBody, System.currentTimeMillis() / 1000, props.maxSkewSeconds());
+                rawBody, System.currentTimeMillis() / 1000, maxSkewSeconds);
         if (!sig.ok()) {
             boolean tsErr = sig.isTimestampError();
             resp.setStatus(tsErr ? 400 : 401);
@@ -200,6 +217,9 @@ public class LinkuOpenGuard {
                     logMapper.insertWithKey(eventType, linkuReconId, supplierId, body,
                             status, errorMsg, durationMs, idempotencyKey, now);
                 } catch (DataAccessException e) {
+                    // 幂等列写入失败（如旧库无唯一键），降级为不带幂等键落库，审计不中断
+                    log.warn("[LinkU开放接口] 审计幂等落库失败，降级无键写入 eventType={} err={}",
+                            eventType, e.getMessage());
                     logMapper.insertWithoutKey(eventType, linkuReconId, supplierId, body,
                             status, errorMsg, durationMs, now);
                 }

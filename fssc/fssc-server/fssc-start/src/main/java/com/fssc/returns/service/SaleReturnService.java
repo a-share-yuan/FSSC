@@ -10,6 +10,7 @@ import com.fssc.common.core.PageResult;
 import com.fssc.common.exception.BizException;
 import com.fssc.customer.entity.CrmCustomer;
 import com.fssc.customer.mapper.CrmCustomerMapper;
+import com.fssc.framework.org.OrgGuard;
 import com.fssc.framework.security.DataScopeKit;
 import com.fssc.framework.security.LoginUser;
 import com.fssc.framework.security.UserContext;
@@ -73,6 +74,11 @@ public class SaleReturnService {
     private final ArStatementMapper arStatementMapper;
     /** 客户解析：customer_code → crm_customer（应收单以 customer_id 挂账） */
     private final CrmCustomerMapper crmCustomerMapper;
+    /**
+     * 组织守卫：建单/改单时把「所属公司」收成登录人可写范围并强制非空。
+     * 缺了它，前端传什么公司就存什么公司（含 NULL），单子进了库却在本人列表里查不到。
+     */
+    private final OrgGuard orgGuard;
     /** 红字应收（贷项）走应收族同一制证钩子——RECEIVABLE 族本就有制证写入位置
      *  （应收审批收尾 ReceivableBizAction、开票收尾 InvoiceIssueBizAction 都出证），
      *  唯独本环节自建的红字应收不制证 ⇒ 应收侧账面净额与总账会差一笔退货额。 */
@@ -99,6 +105,9 @@ public class SaleReturnService {
             r.setReturnMode(SaleReturn.MODE_REFUND);
         }
         assertCustomerInMaster(r);
+        // 所属公司：越权/空值在此办结。此前直接采信前端 —— 前端默认写死 1，子公司的单就挂到总部，
+        // 而建单人数据范围只覆盖本公司，于是"保存成功、列表为空"（2026-12-01 田雪 G4.2）。
+        r.setCompanyId(orgGuard.resolveWritableCompany(r.getCompanyId()));
         fillCompanyCoords(r);
         List<SaleReturnLine> lines = normalizeLines(r);
         validateLineSum(r.getAmount(), lines);
@@ -135,6 +144,9 @@ public class SaleReturnService {
             throw new BizException(ErrorCode.PARAM_INVALID, "退货日期必填");
         }
         assertCustomerInMaster(r);   // （与 create 同校验：编辑改客户代码同样要现有）
+        // 改单同样不许把公司改到无权范围：原单先判可见性，新值再走写侧归属
+        orgGuard.assertVisible(old.getCompanyId(), old.getCreateBy());
+        r.setCompanyId(orgGuard.resolveWritableCompany(r.getCompanyId()));
         fillCompanyCoords(r);
         List<SaleReturnLine> lines = normalizeLines(r);
         validateLineSum(r.getAmount(), lines);
@@ -295,7 +307,7 @@ public class SaleReturnService {
      *
      * <p>只按入参过滤的话，既无数据范围也不封顶；{@code /export} 传
      * {@code Integer.MAX_VALUE} 调用本方法，等于"凭一个 companyId 就能整表拉走"。
-     * 现按 data_scope 五级办结：SELF（仅本人）按 {@code create_by} 过滤；DEPT 两档无部门列降级本公司。</p>
+     * 现按 data_scope 五级办结（退货单无部门/经办人列，故只到公司级，其余级别降级本公司）。</p>
      */
     @DataScope("销售退货列表数据范围")
     public PageResult<SaleReturn> page(long pageNum, long pageSize, Long companyId, String customerCode,
@@ -309,9 +321,7 @@ public class SaleReturnService {
         if (keyword != null && !keyword.isBlank()) {
             q.and(w -> w.like(SaleReturn::getBillNo, keyword).or().like(SaleReturn::getCustomerName, keyword));
         }
-        // SELF（仅本人）必须落到 create_by：此前 owner 列传 null，SELF 档被迫降级成"本公司"，
-        // 制单人所属公司(33)与单据所属公司(1)不一致时，本人建的单在列表里恒不可见（D-G4-02）。
-        DataScopeKit.apply(q, SaleReturn::getCompanyId, null, SaleReturn::getCreateBy);
+        DataScopeKit.apply(q, SaleReturn::getCompanyId, null, null);
         q.orderByDesc(SaleReturn::getId);
         Page<SaleReturn> p =
                 mapper.selectPage(new Page<>(pageNum, pageSize), q);

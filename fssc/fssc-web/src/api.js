@@ -385,6 +385,10 @@ export const profileApi = {
   changePhone: (body) => http.post('/auth/profile/changePhone', body),
   /** 更换邮箱 */
   changeEmail: (body) => http.post('/auth/profile/changeEmail', body),
+  /** 收款信息自助：本人名下收款账户（服务端强制归属校验，免主数据管理权限码） */
+  payeeMine: () => http.get('/tenant/masterdata/payee/mine'),
+  payeeMineCreate: (body) => http.post('/tenant/masterdata/payee/mine/create', body),
+  payeeMineUpdate: (body) => http.post('/tenant/masterdata/payee/mine/update', body),
 }
 
 /** 首次登录选档：装配状态与三档清单；silent 避免未装配租户进页时弹无谓错误 */
@@ -435,6 +439,8 @@ export const billApi = {
   approveDeduct: (id, body) => http.post(`/tenant/expense/bill/approve-deduct/${id}`, body),
   // 员工借款余额台账：按人聚合，overdue=逾期标记；onlyOverdue=true 仅看逾期
   loanLedger: (onlyOverdue) => http.get('/tenant/expense/bill/loan-ledger', { params: { onlyOverdue } }),
+  // 借款台账明细（专页）：逐笔在贷＋期初行，账龄分段/逾期/还款记录联查；返回 {list, summary, total?}
+  loanLedgerDetail: (params) => http.get('/tenant/expense/bill/loan-ledger/detail', { params }),
   // 预付款单列表（报销冲销预付选择用）：复用现有单据分页接口取已批 PAY 单，前端再按 billSubType=PREPAY 过滤
   prepayPage: (params) => http.get('/tenant/expense/bill/myPage', { params: { pageNum: 1, pageSize: 200, billType: 'PAY', status: 'APPROVED', ...params } }),
   // 冷热分离：历史（冷）单据查询 + 归档预演。冷表在归档日任务里从热表整体搬来，查询走 JdbcTemplate 手工带 tenant_id。
@@ -543,7 +549,9 @@ export const fileApi = {
     if (zone) fd.append('zone', zone)
     return http.post('/tenant/system/file/upload', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
   },
-  detail: (id) => http.get(`/tenant/system/file/${id}`),
+  // cfg 可传 { silent: true }：缩略图/预览这类「有则显示、无则留白」的装饰性请求
+  // 不该把「文件不存在」弹给用户（历史批次的孤儿 fileId 会在进页面时连弹数条红 toast）。
+  detail: (id, cfg) => http.get(`/tenant/system/file/${id}`, cfg),
   page: (params) => http.get('/tenant/system/file/page', { params }),
   delete: (id) => http.post(`/tenant/system/file/${id}/delete`),
   // 上传并解析报销发票/附件：返回 {id,fileName,attachType,invoice}
@@ -559,7 +567,7 @@ export const fileApi = {
       { headers: { 'Content-Type': 'multipart/form-data', 'X-Idempotency-Key': key || idemKey() }, timeout: 120000, signal })
   },
   // 申领一次性下载令牌
-  createToken: (id) => http.post(`/tenant/system/file/${id}/token`),
+  createToken: (id, cfg) => http.post(`/tenant/system/file/${id}/token`, null, cfg),
   // 存储占用统计（MB）
   storageStats: () => http.get('/tenant/system/file/storageStats'),
 }
@@ -571,6 +579,9 @@ export const numberApi = {
   ruleUpdate: (body) => http.post('/tenant/system/number/rule/update', body),
   ruleDelete: (id) => http.post(`/tenant/system/number/rule/${id}/delete`),
   ruleEnable: (id, enable) => http.post(`/tenant/system/number/rule/${id}/enable`, null, { params: { enable } }),
+  // 多段引擎：段定义查询/全量保存（空数组＝清除段定义，回退单段逻辑）
+  ruleSegs: (id) => http.get(`/tenant/system/number/rule/${id}/segs`),
+  ruleSegSave: (id, segs) => http.post(`/tenant/system/number/rule/${id}/segs`, segs),
   next: (ruleCode) => http.post('/tenant/system/number/next', { ruleCode }),
 }
 
@@ -620,6 +631,8 @@ export const designerApi = {
   versions: (modelKey) => http.get('/tenant/wf/designer/versions', { params: { modelKey } }),
   exportModel: (id) => http.get('/tenant/wf/designer/export', { params: { id } }),
   importModel: (body) => http.post('/tenant/wf/designer/import', body),
+  // 一键复制：克隆模型 + 节点配置 + 路由（副本草稿、路由停用，须人工发布/启用）
+  copy: (body) => http.post('/tenant/wf/designer/copy', body),
   // 在途影响面 / BPMN 仓库化
   inFlight: (modelKey) => http.get('/tenant/wf/designer/in-flight', { params: { modelKey } }),
   exportRepo: () => http.post('/tenant/wf/designer/export-repo'),
@@ -698,6 +711,8 @@ export const flowApi = {
   historyPage: (params, cfg) => http.get('/tenant/wf/query/history/page', { params, ...cfg }),
   // 审批链全景（全节点 + 已过/当前/待到达 + 办理人意见）：业务角色无 wf:node:list 也能看进度
   chain: (procInstId, cfg) => http.get('/tenant/wf/query/chain', { params: { procInstId }, ...cfg }),
+  // 实例运行图底图（BPMN XML）：审批人无设计器权限也能看流程图，归属校验与 chain 一致
+  instanceDiagram: (procInstId, cfg) => http.get('/tenant/wf/query/instance-diagram', { params: { procInstId }, ...cfg }),
   myTodo: (params) => http.get('/tenant/wf/query/todo', { params }),
   myCc: (params) => http.get('/tenant/wf/query/cc/mine', { params }),
   /**
@@ -840,6 +855,8 @@ export const opApi = {
   archiveDestroy: (id) => http.post(`/tenant/sharing/enhance/archive/${id}/destroy`),
   statementPage: (params) => http.get('/tenant/sharing/enhance/statement/page', { params }),
   statementImport: (body) => http.post('/tenant/sharing/enhance/statement/import', body),
+  // 手工登记单条流水：复用 JSON 版 import（content-type=application/json），与 CSV 导入同校验
+  statementCreate: (body) => http.post('/tenant/sharing/enhance/statement/import', body),
   statementRecon: (id, reconBillId) => http.post(`/tenant/sharing/enhance/statement/${id}/recon`, null, { params: { reconBillId } }),
 }
 
@@ -889,6 +906,9 @@ export const fmApi = {
   // 卷内文件读＋取流：档案岗不在「单据归属」白名单里，不要用 billApi.detail / fileApi 取档卷文件（必 4030）
   archiveVolumeFiles: (id) => http.get(`/tenant/compliance/archive/${id}/files`),
   archiveVolumeFileToken: (id, fileId) => http.post(`/tenant/compliance/archive/${id}/files/${fileId}/token`),
+  // 借阅取阅（P3-06）：授权凭证是「调阅申请」本身，不是档案岗权限 —— 申请人无 compliance:archive:list 也能看一次
+  archiveAccessFiles: (accessId) => http.get(`/tenant/compliance/archive-access/${accessId}/files`),
+  archiveAccessFileToken: (accessId, fileId) => http.post(`/tenant/compliance/archive-access/${accessId}/files/${fileId}/token`),
 }
 
 // 付款
@@ -906,6 +926,10 @@ export const payApi = {
   /** 驳回批次编辑重提 REJECTED → DRAFT */
   batchReturnToEdit: (id) => http.post(`/tenant/pay/batch/${id}/edit`),
   execute: (id) => http.post(`/tenant/pay/batch/${id}/execute`),
+  /** 拆分付款批次：groups＝明细ID分组（每组一个子批，须覆盖全部明细） */
+  split: (id, groups) => http.post(`/tenant/pay/batch/${id}/split`, groups),
+  /** 母批的拆分子批列表（实时状态） */
+  splits: (id) => http.get(`/tenant/pay/batch/${id}/splits`),
   /**
    * 执行付款被强制校验拦下后，逐条取回「哪条明细 / 缺哪一环节 / 去哪儿补」的结构化拦口报告。
    * 后端复用 execute() 同一条判据（不新增校验），只读。cfg 传 { silent: true } —— 拦口详情由
@@ -1103,11 +1127,11 @@ export const dictApi = {
 
 // 影像管理
 export const imageApi = {
-  batchList: (params) => http.get('/tenant/image/batch/list', { params }),
+  batchList: (params, cfg) => http.get('/tenant/image/batch/list', { params, ...cfg }),
   // 标准 MultipartFile 上传（files + bizType/bizId/bizNo/zone）
   batchUpload: (formData) => http.post('/tenant/image/batch/upload-multi', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
   batchDelete: (id) => http.post(`/tenant/image/batch/${id}/delete`),
-  pages: (id) => http.get(`/tenant/image/batch/${id}/pages`),
+  pages: (id, cfg) => http.get(`/tenant/image/batch/${id}/pages`, { ...cfg }),
   ocr: (id) => http.post(`/tenant/image/batch/${id}/ocr`),
   // 附件维度触发识别：入参是 sys_file 的 fileId（附件列表持有的就是它），后端自行解析所属影像批次
   ocrByFile: (fileId) => http.post(`/tenant/image/file/${fileId}/ocr`),
@@ -1195,6 +1219,8 @@ export const deliveryApi = {
   pending: (params) => http.get('/tenant/sharing/delivery/pending', { params }),
   page: (params) => http.get('/tenant/sharing/delivery/page', { params }),
   byBill: (billId) => http.get(`/tenant/sharing/delivery/byBill/${billId}`),
+  // 交单登记/条码补打的单据候选（跨制单人，D-G8-02）
+  billCandidates: (params) => http.get('/tenant/sharing/delivery/bill-candidates', { params }),
   sign: (id, body) => http.post(`/tenant/sharing/delivery/sign/${id}`, body),
   batchSign: (body) => http.post('/tenant/sharing/delivery/batch-sign', body),
   scanSign: (body) => http.post('/tenant/sharing/delivery/scan-sign', body),
@@ -1355,7 +1381,13 @@ function cfgCrud(type) {
   }
 }
 export const masterCfgApi = {
-  form: { ...cfgCrud('form'), options: () => http.get('/tenant/masterdata/config/form/options') },
+  form: {
+    ...cfgCrud('form'),
+    options: () => http.get('/tenant/masterdata/config/form/options'),
+    // OPT-18 发布版本历史与回滚（回滚＝以旧版内容重新发布，后端同一生效点）
+    versions: (id, p) => http.get(`/tenant/masterdata/config/form/${id}/versions`, { params: p }),
+    rollback: (id, versionId) => http.post(`/tenant/masterdata/config/form/${id}/rollback/${versionId}`),
+  },
   loanLimit: cfgCrud('loanLimit'),
   loanInitial: cfgCrud('loanInitial'),
   orgType: cfgCrud('orgType'),
@@ -1368,7 +1400,8 @@ export const masterCfgApi = {
   },
   costCenterMap: cfgCrud('costCenterMap'),
   vehicle: cfgCrud('vehicle'),
-  bank: cfgCrud('bank'),
+  // options：登录即可读的启用银行选项（收款账户选银行带出联行号用，普通员工无 md:fininst:list）
+  bank: { ...cfgCrud('bank'), options: () => http.get('/tenant/masterdata/config/bank/options') },
   employeeLevel: cfgCrud('employeeLevel'),
   glConfig: cfgCrud('glConfig'),
   incomeExpense: cfgCrud('incomeExpense'),
@@ -1379,6 +1412,9 @@ export const masterCfgApi = {
   contractType: cfgCrud('contractType'),
   cip: cfgCrud('cip'),
   budgetType: cfgCrud('budgetType'),
+  // OPT-19 资金计划项目：options 登录即可读（计划明细行下拉用，普通编制人无 md:fundproject:list）
+  fundProject: { ...cfgCrud('fundProject'), options: () => http.get('/tenant/masterdata/config/fundProject/options') },
+  fundProjectMap: cfgCrud('fundProjectMap'),
 }
 
 // 在建工程（成本归集 + 转固）
@@ -1458,6 +1494,22 @@ export const logApi = {
   page: (params) => http.get('/tenant/system/log/page', { params }),
 }
 
+// 扫描工作台：扫描确认节点的待办池＋扫码定位/审批（复用 completeByBill 的权限与守卫链）
+export const scanApi = {
+  page: (params) => http.get('/tenant/wf/scan/page', { params }),
+  summary: () => http.get('/tenant/wf/scan/summary'),
+  locate: (bizNo) => http.get('/tenant/wf/scan/locate', { params: { bizNo } }),
+  confirm: (taskId, remark) => http.post('/tenant/wf/scan/confirm', null, { params: { taskId, remark } }),
+  approve: (bizNo, comment) => http.post('/tenant/wf/scan/approve', null, { params: { bizNo, comment } }),
+}
+
+// 组织/人员外部同步：通道状态 / 外部编码映射 / 手动拉取（外部推送走 /api/open/ext-sync/push，令牌鉴权）
+export const extSyncApi = {
+  status: () => http.get('/tenant/system/ext-sync/status'),
+  mappings: (params) => http.get('/tenant/system/ext-sync/mappings', { params }),
+  pull: () => http.post('/tenant/system/ext-sync/pull', null, { timeout: 60000 }),
+}
+
 // 共享运营（任务池 / 抢派单 / 凭证）
 export const sharingApi = {
   pool: (params, cfg) => http.get('/tenant/sharing/task/pool', { params, ...cfg }),
@@ -1476,6 +1528,9 @@ export const sharingApi = {
   // 传了就走 op_voucher(tenant_id,bill_id) 索引，别再用「取最新一页再前端 find」——
   // 那种写法在开发库（凭证 0 行）看起来是对的，客户数据上量后目标凭证不在首页里，会静默显示为空。
   voucherPage: (params) => http.get('/tenant/sharing/voucher/page', { params }),
+  // 凭证台账借贷合计（与 voucherPage 同一套筛选参数）：后端同一份 buildFilter 保证口径不漂移，
+  // 超过 5 万条时 truncated=true、金额为 null（前端提示缩小筛选范围）
+  voucherSummary: (params) => http.get('/tenant/sharing/voucher/summary', { params }),
   // 执行结果视图：审批通过后自动制证失败事件，纯只读
   voucherGenFailurePage: (params) => http.get('/tenant/sharing/voucher/gen-failure/page', { params }),
   voucherGenFailureStats: (params) => http.get('/tenant/sharing/voucher/gen-failure/stats', { params }),
@@ -1483,6 +1538,18 @@ export const sharingApi = {
   voucherLinesUpdate: (id, lines) => http.post(`/tenant/sharing/voucher/${id}/lines/update`, lines),
 voucherPost: (id) => http.post(`/tenant/sharing/voucher/${id}/post`),
   voucherBatchPost: (ids) => http.post('/tenant/sharing/voucher/batch-post', ids),
+}
+
+// 凭证模板管理（op_voucher_template；读登录即可，写 sharing:config）
+export const voucherTemplateApi = {
+  page: (params) => http.get('/tenant/voucher-template/page', { params }),
+  getById: (id) => http.get(`/tenant/voucher-template/${id}`),
+  create: (body) => http.post('/tenant/voucher-template/create', body),
+  update: (body) => http.post('/tenant/voucher-template/update', body),
+  delete: (id) => http.post(`/tenant/voucher-template/${id}/delete`),
+  // OPT-20 行定义：整表重存，空列表＝回到单借贷科目对兜底路径
+  lines: (id) => http.get(`/tenant/voucher-template/${id}/lines`),
+  saveLines: (id, lines) => http.post(`/tenant/voucher-template/${id}/lines`, lines),
 }
 
 // 预算管理（章）
@@ -1558,6 +1625,62 @@ export const invoiceApi = {
   voidInvoice: (body) => http.post('/tenant/invoice/void', body),
   // 销项发票红冲：body={ invoiceId, reason }
   redFlush: (body) => http.post('/tenant/invoice/red-flush', body),
+  // 实物发票台账登记/维护：body={ invoiceId, medium, expireDate, remark }
+  physicalRegister: (body) => http.post('/tenant/invoice/physical/register', body),
+  // 批量自动匹配：body={ invoiceIds?, billType? }，返回 { matched, pending, rejected, items }
+  autoMatch: (body) => http.post('/tenant/invoice/auto-match', body || {}, { timeout: 60000 }),
+  // 认证结果 Excel 导入：模板下载＋按发票代码+号码逐行回写（错误行清单随结果返回）
+  certifyImportTemplate: () => http.get('/tenant/invoice/certify/import-template', { responseType: 'blob' }),
+  certifyImport: (file) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return http.post('/tenant/invoice/certify/import', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000 })
+  },
+}
+
+// 发票变更申请（INV_CHANGE）：申请→审批→生效；改值只在审批收尾一条腿，前端无直改入口
+export const invChangeApi = {
+  page: (params) => http.get('/tenant/invoice/change/page', { params }),
+  detail: (id) => http.get('/tenant/invoice/change/detail', { params: { id } }),
+  apply: (body) => http.post('/tenant/invoice/change/apply', body),
+  update: (body) => http.post('/tenant/invoice/change/update', body),
+  submit: (id) => http.post('/tenant/invoice/change/submit', null, { params: { id } }),
+  withdraw: (id) => http.post('/tenant/invoice/change/withdraw', null, { params: { id } }),
+}
+
+// 发票交接单＋交接汇总（INV_HANDOVER）：制单→审批→接收确认→纸质票保管台账更新
+export const invHandoverApi = {
+  page: (params) => http.get('/tenant/invoice/handover/page', { params }),
+  detail: (id) => http.get('/tenant/invoice/handover/detail', { params: { id } }),
+  create: (body) => http.post('/tenant/invoice/handover/create', body),
+  submit: (id) => http.post('/tenant/invoice/handover/submit', null, { params: { id } }),
+  withdraw: (id) => http.post('/tenant/invoice/handover/withdraw', null, { params: { id } }),
+  confirm: (id) => http.post('/tenant/invoice/handover/confirm', null, { params: { id } }),
+  summary: (params) => http.get('/tenant/invoice/handover/summary', { params }),
+}
+
+// 内部往来申请（GL_INTER_APPLY）：发起方挂账→内部审批→对方确认→期末抵消只引用已确认对
+export const glInterApplyApi = {
+  page: (params) => http.get('/tenant/glex/inter-apply/page', { params }),
+  detail: (id) => http.get('/tenant/glex/inter-apply/detail', { params: { id } }),
+  recon: (period) => http.get('/tenant/glex/inter-apply/recon', { params: { period } }),
+  create: (body) => http.post('/tenant/glex/inter-apply/create', body),
+  update: (body) => http.post('/tenant/glex/inter-apply/update', body),
+  submit: (id) => http.post('/tenant/glex/inter-apply/submit', null, { params: { id } }),
+  withdraw: (id) => http.post('/tenant/glex/inter-apply/withdraw', null, { params: { id } }),
+  voidApply: (id) => http.post('/tenant/glex/inter-apply/void', null, { params: { id } }),
+  confirm: (id, remark) => http.post('/tenant/glex/inter-apply/confirm', null, { params: { id, remark } }),
+}
+
+// 独立费用分摊单（COST_SHARE）：申请→审批→按承担行生成目标组织报销草稿，权限沿用 exp:share:*
+export const costShareApi = {
+  page: (params) => http.get('/tenant/expense/cost-share/page', { params }),
+  detail: (id) => http.get('/tenant/expense/cost-share/detail', { params: { id } }),
+  create: (body) => http.post('/tenant/expense/cost-share/create', body),
+  update: (body) => http.post('/tenant/expense/cost-share/update', body),
+  submit: (id) => http.post('/tenant/expense/cost-share/submit', null, { params: { id } }),
+  withdraw: (id) => http.post('/tenant/expense/cost-share/withdraw', null, { params: { id } }),
+  voidShare: (id) => http.post('/tenant/expense/cost-share/void', null, { params: { id } }),
 }
 
 // GL总账
@@ -1671,9 +1794,22 @@ export const glexApi = {
   // reason 为可选查询参数（后端 GlJournalService.reverse 校验已过账方可冲销）。
   journalReverse: (id, reason) =>
     http.post(`/tenant/glex/journal/${id}/reverse`, null, { params: { reason } }),
+  /** 预提/待摊下推报销：生成报销草稿并登记核销台账（提交报销时释放对应预提占用） */
+  journalPushClaim: (id, itemId, title) =>
+    http.post(`/tenant/glex/journal/${id}/push-claim`, null, { params: { itemId, title } }),
+  /** 预提单＋下推核销台账 */
+  journalWriteoffs: (id) =>
+    http.get(`/tenant/glex/journal/${id}/writeoffs`),
   /* 月结（G1） */
   monthClosePage: (pageNum, pageSize, period, keyword) =>
     http.get('/tenant/glex/month-close/page', { params: { pageNum, pageSize, period, keyword } }),
+  /**
+   * 月结看板任务源（G16.1 / P2-19）：逐项关账检查清单 + 当期月结单，只读。
+   * 原来这里调 monthClosePage（gl_month_close，一公司一期间一行），
+   * 与看板要的「9 项检查逐项进度」粒度不同 ⇒ 没有月结单的期间看板恒全 0。
+   */
+  monthEndBoard: (period, companyId) =>
+    http.get('/tenant/gl/month-end/board', { params: { period, companyId } }),
   monthClose: (period, companyId) =>
     http.post('/tenant/glex/month-close/close', null, { params: { period, companyId } }),
   /* GL 主数据维护（G1） */
@@ -1802,6 +1938,8 @@ export const reportApi = {
   budgetOverrunAlert: () => http.get('/tenant/report/budget-overrun'),
   loanOverdue: () => http.get('/tenant/report/loan-overdue'),
   voucherStats: () => http.get('/tenant/report/voucher-stats'),
+  prepayOffset: () => http.get('/tenant/report/prepay-offset'),
+  prepayOffsetDetail: (kw) => http.get('/tenant/report/prepay-offset/detail', { params: { kw } }),
 }
 
 // OTC 订单到收款：应收单 / 收款核销 / 催收待办 / 坏账计提
@@ -1904,6 +2042,9 @@ export const treasuryApi = {
   // 资金计划调整（TR_PLAN_ADJUST）
   fundPlanAdjust: (id, incomeAdjust, outcomeAdjust) =>
     http.post(`/tenant/treasury/fund-plan/${id}/adjust`, null, { params: { incomeAdjust, outcomeAdjust } }),
+  // OPT-19 资金计划明细行（整表重存；仅 DRAFT/REJECTED 可保存）
+  fundPlanLines: (id) => http.get(`/tenant/treasury/fund-plan/${id}/lines`),
+  fundPlanSaveLines: (id, lines) => http.post(`/tenant/treasury/fund-plan/${id}/lines`, lines),
   creditBillPage: (p) => http.get('/tenant/treasury/credit-bill/page', { params: p }),
   creditBillReceive: (b) => http.post('/tenant/treasury/credit-bill/receive', b),
   creditBillAutoRecon: () => http.post('/tenant/treasury/credit-bill/auto-recon'),

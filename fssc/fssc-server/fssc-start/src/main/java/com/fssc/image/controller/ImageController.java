@@ -59,8 +59,26 @@ public class ImageController {
     @OperLog(module = "IMAGE", operType = "INSERT", desc = "上传影像批次")
     @PostMapping("/batch/upload")
     public Result<Long> upload(@RequestBody UploadReq req) {
+        // P2-15：此前 pages 为空 / fileId 为空都会一路写下去——
+        //   pages=null 落一个 docCount=0 的空批次（列表多一张卡、什么都点不开）；
+        //   fileId=null 落一条没有物理文件的页面行，OCR 走到这里就是「文件不存在: N」。
+        // 现在在入口拦下并说清该用哪个端点，不再把问题推迟到 OCR 阶段才暴露。
+        if (req == null || req.getPages() == null || req.getPages().isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "未提供影像页数据（pages 为空）。本端点只登记「已入库文件」的 fileId 清单，"
+                            + "如需上传文件字节请改用 /batch/upload-multi（multipart）");
+        }
+        List<ImageService.PageReq> pages = req.getPages();
+        for (int i = 0; i < pages.size(); i++) {
+            ImageService.PageReq page = pages.get(i);
+            if (page == null || page.getFileId() == null) {
+                throw new BizException(ErrorCode.PARAM_INVALID,
+                        "第 " + (i + 1) + " 页缺少 fileId：请先把文件上传到文件域再建影像批次，"
+                                + "否则该页没有物理文件，OCR 必报「文件不存在」");
+            }
+        }
         BillRef ref = resolveBill(req.getBizType(), req.getBizId(), req.getBizNo());
-        Long id = imageService.uploadBatch(ref.bizType(), ref.bizId(), ref.bizNo(), req.getPages());
+        Long id = imageService.uploadBatch(ref.bizType(), ref.bizId(), ref.bizNo(), pages);
         autoOcr(id);
         return Result.success(id);
     }

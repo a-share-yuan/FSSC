@@ -22,6 +22,11 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
     @Select("select * from sys_user where user_name = #{userName}")
     SysUser findByUserName(@Param("userName") String userName);
 
+    /** SSO 身份映射：按工号(emp_no)反查本地账号（租户条件由拦截器注入）。
+     *  集团 IdP 常用 employeeNumber 作身份标识，与本地 emp_no 对齐即可零改账号登录。 */
+    @Select("select * from sys_user where emp_no = #{empNo} limit 1")
+    SysUser findByEmpNo(@Param("empNo") String empNo);
+
     /** 用户数据权限：多角色取最宽（min），查不到返回 null（外层兜底 5） */
     @Select("select min(r.data_scope) from sys_role r " +
             "join sys_user_role ur on r.id = ur.role_id " +

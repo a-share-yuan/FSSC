@@ -13,6 +13,7 @@ import com.fssc.framework.security.PermDependency;
 import com.fssc.framework.security.UserContext;
 import com.fssc.system.entity.SysUser;
 import com.fssc.system.mapper.SysUserMapper;
+import com.fssc.system.service.NumberRuleService;
 import com.fssc.workflow.service.WfEngineFacade;
 import com.fssc.framework.datasource.FsscDataSource;
 import java.util.HashMap;
@@ -40,6 +41,8 @@ public class ArchiveAccessService {
     private final WfEngineFacade wfEngineFacade;
     /** 申请人姓名/工号回查（显示层补充，不改任何历史行） */
     private final SysUserMapper sysUserMapper;
+    /** 调阅申请单号（ARCHIVE_ACCESS 编号规则，前缀 JY） */
+    private final NumberRuleService numberRuleService;
 
     /**
      * 调阅类型名称表（· 产品确认）：取**前端可渲染的键集**
@@ -80,6 +83,7 @@ public class ArchiveAccessService {
         }
         accessType = assertAccessType(accessType);
         ArchiveAccessLog accessLog = new ArchiveAccessLog();
+        accessLog.setAccessNo(nextAccessNo());
         accessLog.setArchiveId(archiveId);
         accessLog.setAccessType(accessType);
         accessLog.setAccessReason(reason);
@@ -104,6 +108,25 @@ public class ArchiveAccessService {
     /** 当前登录用户（未登录返回 null，审批按候选组角色派单） */
     private Long userId() {
         return UserContext.get() == null ? null : UserContext.get().getUserId();
+    }
+
+    /**
+     * 调阅申请单号：走 ARCHIVE_ACCESS 编号规则（JY+yyyyMMdd+4 位流水）。
+     * 规则缺失时退回时间戳单号——宁可单号形态不同，也不能让在途流程的单号为空
+     * （biz_no 为空时待办列表查不到、全链路追溯断头）。
+     */
+    private String nextAccessNo() {
+        try {
+            String no = numberRuleService.next("ARCHIVE_ACCESS");
+            if (no != null && !no.isBlank()) {
+                return no;
+            }
+            log.warn("调阅申请单号规则返回空值，回退时间戳单号");
+            return "JY" + System.currentTimeMillis();
+        } catch (Exception e) {
+            log.warn("调阅申请单号规则缺失，回退时间戳单号: {}", e.getMessage());
+            return "JY" + System.currentTimeMillis();
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -134,6 +157,29 @@ public class ArchiveAccessService {
         accessLog.setAccessedAt(LocalDateTime.now());
         archiveAccessLogMapper.updateById(accessLog);
         log.info("授予访问: accessLogId={}", accessLogId);
+    }
+
+    /**
+     * 借阅取阅留痕（P3-06）：批准后首次真正打开卷内文件时落 {@code accessed_at}。
+     *
+     * <p>与 {@link #grantAccess} 的区别：授予是档案岗在台账上手工点一次；
+     * 本方法是<b>申请人本人实际取阅</b>这一动作留下的时间戳，两者都写同一列，
+     * 但取"先发生"的那个即可判断授权有效期（前端列头注释同此口径）。</p>
+     *
+     * <p>已有值不覆盖——首次取阅时间是审计事实，不能被第二次点击刷掉。</p>
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void markAccessed(Long accessLogId) {
+        ArchiveAccessLog accessLog = archiveAccessLogMapper.selectById(accessLogId);
+        if (accessLog == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "调阅申请不存在: " + accessLogId);
+        }
+        if (accessLog.getAccessedAt() != null) {
+            return;
+        }
+        accessLog.setAccessedAt(LocalDateTime.now());
+        archiveAccessLogMapper.updateById(accessLog);
+        log.info("借阅取阅留痕: accessLogId={}, requesterId={}", accessLogId, accessLog.getRequesterId());
     }
 
     /**

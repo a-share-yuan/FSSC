@@ -126,4 +126,37 @@ class L1B03ExpenseWfEventListenerTest {
         List<String> expect = List.of("EXP_CLAIM", "EXP_LOAN", "EXP_REPAY", "EXP_APPLY", "EXP_PAY");
         assertEquals(5, expect.size());
     }
+
+    /**
+     * 失败原因归一的回归护栏。
+     *
+     * <p>现场教训（G1.15a）：{@code PeriodService.assertOpen} 抛的是「已关账/冻结」，
+     * 而归一逻辑原先只匹配「已结账」⇒ 分支从未命中，用户只拿到原始异常文本，
+     * 不知道该怎么办。三个词必须一并收，否则这条「可执行处置」等于没写。</p>
+     */
+    @Test
+    @DisplayName("失败原因归一：期间已关账/冻结 也走可执行处置文案")
+    void 期间关账归一为可执行文案() throws Exception {
+        Fixture f = fixture(bill(null, AMT));
+        ExpBill b = bill(null, AMT);
+        b.setPeriodYear(2026);
+        b.setPeriodMonth(11);
+
+        java.lang.reflect.Method m = ExpenseWfEventListener.class
+                .getDeclaredMethod("voucherFailReason", ExpBill.class, Exception.class);
+        m.setAccessible(true);
+
+        String closed = (String) m.invoke(f.listener(), b,
+                new RuntimeException("参数校验失败：会计期间 2026-11 已关账/冻结，禁止新建或保存单据"));
+        assertTrue(closed.contains("反结账"), "已关账必须给出反结账处置，实际: " + closed);
+        assertTrue(closed.contains("2026-11"), "应带出单据期间，实际: " + closed);
+
+        String frozen = (String) m.invoke(f.listener(), b,
+                new RuntimeException("参数校验失败：会计期间 2026-11 已关账/冻结，禁止操作"));
+        assertTrue(frozen.contains("反结账"), "冻结同属期间不可记账，实际: " + frozen);
+
+        String other = (String) m.invoke(f.listener(), b,
+                new RuntimeException("费用项目【差旅费】未配置对应会计科目"));
+        assertTrue(other.contains("未配置对应会计科目"), "非期间类原因应原样透出，实际: " + other);
+    }
 }

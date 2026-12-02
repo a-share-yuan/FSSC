@@ -154,6 +154,53 @@ public class AuthService {
         return new LoginResult(token, u, tenant.getOpMode());
     }
 
+    /**
+     * SSO 登录：身份已由外部 IdP 认证，本方法只做「租户校验 → 本地账号映射 → 签发 Token」。
+     *
+     * <p><b>安全边界</b>：不校验密码（密码由集团统一身份系统把关），但以下守卫一个不少——
+     * ① 企业编码必须存在；② 租户生命周期状态；③ 本地账号必须存在且 NORMAL（fail-closed，
+     * 不自动建号，避免外部身份直接穿透成业务账号）；④ buildTenantUser 内的权限空集 fail-closed。
+     * 调用方（SsoAuthService）须已用 state/nonce 防 CSRF、用签名/令牌校验确认身份可信。</p>
+     *
+     * @param tenantCode 企业编码（随 SSO 回调 state 或客户端携带）
+     * @param username   外部身份映射到的本地 sys_user.user_name
+     */
+    public LoginResult ssoLogin(String tenantCode, String username, HttpServletRequest req) {
+        PfTenant tenant = pfTenantMapper.findByCode(tenantCode);
+        if (tenant == null) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "企业编码不存在");
+        }
+        Long tenantId = tenant.getId();
+        String reason = checkTenantStatus(tenant);
+        if (reason != null) {
+            saveSysLogin(tenantId, username, false, "SSO登录被拒：" + reason, req);
+            throw new BizException(ErrorCode.FORBIDDEN, reason);
+        }
+        final LoginUser[] holder = new LoginUser[1];
+        final String[] failMsg = new String[1];
+        TenantContext.callAs(tenantId, () -> {
+            SysUser user = sysUserMapper.findByUserName(username);
+            if (user == null) {
+                failMsg[0] = "外部身份未绑定本地账号，请联系管理员";
+                return;
+            }
+            if (!"NORMAL".equals(user.getStatus())) {
+                failMsg[0] = "账号已停用或锁定";
+                return;
+            }
+            holder[0] = buildTenantUser(user, tenantId);
+        });
+        if (failMsg[0] != null) {
+            saveSysLogin(tenantId, username, false, "SSO登录被拒：" + failMsg[0], req);
+            throw new BizException(ErrorCode.UNAUTHORIZED, failMsg[0]);
+        }
+        LoginUser u = holder[0];
+        String token = tokenService.createToken(u, false);
+        saveSysLogin(tenantId, username, true, "SSO登录成功", req);
+        log.info("[SSO] 登录成功 tenant={} user={} userId={}", tenantCode, username, u.getUserId());
+        return new LoginResult(token, u, tenant.getOpMode());
+    }
+
     private LoginUser buildTenantUser(SysUser user, Long tenantId) {
         LoginUser u = new LoginUser();
         u.setSubjectType(SubjectType.TENANT);

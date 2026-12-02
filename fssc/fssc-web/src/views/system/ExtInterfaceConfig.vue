@@ -310,6 +310,8 @@ const tabDefs = ref([
   { name: 'LINKU', label: t('system.extInterface.catLinkUSupp'), icon: Connection },
   { name: 'BANK', label: t('system.extInterface.catBankDirect'), icon: Wallet },
   { name: 'ERP', label: t('system.extInterface.catErpGl'), icon: OfficeBuilding },
+  // 组织/人员外部同步通道：apiUrl＝拉取地址，apiKey＝推送令牌；未启用时推送拒绝、定时拉取跳过
+  { name: 'EXT_SYNC', label: '组织人员同步', icon: Connection },
 ])
 const visibleTabs = computed(() => (canList ? tabDefs.value : []))
 const catCounts = reactive({})

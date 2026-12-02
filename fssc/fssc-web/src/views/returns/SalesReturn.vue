@@ -50,7 +50,7 @@
         <el-row :gutter="12">
           <el-col :span="12"><el-form-item label="客户代码" prop="customerCode"><CustomerSelect v-model="form.customerCode" value-key="code" @change="onCustomerChange" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="客户名称"><el-input v-model="form.customerName" readonly placeholder="选客户代码后按主数据带出" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="所属公司">
+          <el-col :span="8"><el-form-item label="所属公司" required>
             <el-select v-model="form.companyId" filterable clearable placeholder="请选择公司" style="width:100%">
               <el-option v-for="c in companies" :key="c.id" :label="c.name" :value="c.id" />
             </el-select>
@@ -172,8 +172,7 @@ async function loadCompanies() {
   try {
     const tree = await orgApi.companyTree()
     const flat = []
-    // 名称缺失时回退为「编码 xxx」，否则 el-select 只显示裸 ID（曾出现所属公司显示“1”）
-    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label || `编码 ${n.id}` }); if (n.children?.length) walk(n.children) })
+    const walk = (arr) => (arr || []).forEach((n) => { flat.push({ id: n.id, name: n.companyName || n.name || n.label }); if (n.children?.length) walk(n.children) })
     walk(tree)
     companies.value = flat
   } catch (e) {
@@ -274,10 +273,23 @@ async function load() {
   } catch (e) { ElMessage.error(e.message) } finally { loading.value = false }
 }
 
-function openCreate() {
+/**
+ * 新建时的默认「所属公司」＝登录人所属公司，集团岗（无公司归属）取公司树第一家。
+ *
+ * <p>绝不能写死 1：公司下拉按数据范围裁剪过（田雪只看得见 33），默认值 1 在下拉里
+ * 根本没有对应选项，v-model 显示为空却能提交，单据就落到总部 → 她自己的列表按
+ * company_id=33 过滤，结果"已保存但没有数据"（2026-12-01 G4.2）。</p>
+ */
+function defaultCompanyId() {
+  const mine = store.user?.companyId
+  if (mine && (!companies.value.length || companies.value.some((c) => c.id === mine))) return mine
+  return companies.value[0]?.id ?? null
+}
+
+async function openCreate() {
   editing.value = false
-  // 默认取登录人所属公司，不再硬编码 1（否则 33 公司的人建单后自己列表看不到，见 D-G4-02）
-  Object.assign(form, { id: null, customerCode: '', customerName: '', companyId: store.user?.companyId || null, billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
+  if (!companies.value.length) await loadCompanies()   // 默认值依赖公司树，别抢在加载前取
+  Object.assign(form, { id: null, customerCode: '', customerName: '', companyId: defaultCompanyId(), billDate: '', amount: '', taxAmount: '', returnMode: 'REFUND', sourceDocType: '', sourceBillNo: '', returnReason: '', remark: '', lines: [emptyLine()] })
   snapshotForm()
   formVisible.value = true
 }
@@ -298,8 +310,10 @@ async function doSave() {
       ElMessage.warning(`表头金额（${headAmt.toFixed(2)}）须等于明细合计（${sumAmt.toFixed(2)}），尾差 ≤0.01`)
       return
     }
+    // 所属公司必填：空值不能兜底成 1（见 defaultCompanyId 注释），后端 resolveWritableCompany 也会拒
+    if (!form.companyId) { ElMessage.warning('请选择所属公司'); return }
     const lines = (form.lines || []).map(l => ({ ...l, amount: Number(l.amount) || 0, qty: Number(l.qty) || 0, price: Number(l.price) || 0, taxRate: Number(l.taxRate) || 0 }))
-    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || store.user?.companyId || null, lines }
+    const body = { ...form, amount: Number(form.amount) || 0, taxAmount: Number(derivedTax()) || 0, companyId: Number(form.companyId) || null, lines }
     try {
       if (editing.value) await returnApi.saleUpdate(form.id, body)
       else await returnApi.saleCreate(body)

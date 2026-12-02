@@ -52,6 +52,46 @@ public class OrgGuard {
     }
 
     /**
+     * 写侧公司归属——"新增/编辑单据"统一入口（2026-12-01 销售退货单"保存成功但查不到"事故）。
+     *
+     * <p>与 {@link #assertCompanyAllowed} 的差别正是那次事故需要的两点：</p>
+     * <ol>
+     *   <li><b>本租户全部档（data_scope=1）放行跨公司</b>：共享中心集团岗要给子公司建单，
+     *       按 assertCompanyAllowed 会被当成越权拒掉；</li>
+     *   <li><b>返回可写入值并强制非空</b>：payload 未带公司时回填登录人公司；
+     *       两者都没有（未归属公司的账号又没选）直接报「所属公司必填」，
+     *       不再让 {@code company_id = NULL} 落库——那种行在所有
+     *       {@code company_id = 登录人公司} 的列表里都查不到，表现就是"保存成功、列表空"。</li>
+     * </ol>
+     *
+     * <p>调用方必须在 {@code fillCompanyCoords} 之前调用，并把返回值写回实体：
+     * {@code r.setCompanyId(orgGuard.resolveWritableCompany(r.getCompanyId()))}。</p>
+     *
+     * @param companyId 前端传入的公司；可为 null（表示未指定）
+     * @return 最终应写入记录的公司 ID，保证非空
+     * @throws BizException 公司为空且账号未归属公司（PARAM_INVALID），或越权指定他公司（FORBIDDEN）
+     */
+    public Long resolveWritableCompany(Long companyId) {
+        LoginUser u = UserContext.getRequired();
+        Long mine = u.getCompanyId();
+        Integer scope = u.getDataScope();
+        boolean tenantWide = scope != null && scope <= 1;   // 1 = 本租户全部
+        if (companyId == null) {
+            if (mine != null) {
+                return mine;                                  // 未指定：落到本人公司
+            }
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "所属公司必填：当前账号未归属任何公司，请先选择所属公司再保存");
+        }
+        if (tenantWide || mine == null || mine.equals(companyId)) {
+            return companyId;                                 // 集团档/集团岗/本公司
+        }
+        throw new BizException(ErrorCode.FORBIDDEN,
+                "无权以该公司主体建单：所选公司 " + companyId + " 与当前用户公司 " + mine
+                        + " 不一致。请把「所属公司」改为本公司（" + mine + "）后保存。");
+    }
+
+    /**
      * 详情可见性守卫：本公司单据、本人提交的单据、集团级账号、集团数据范围账号可见；否则拒绝。
      *
      * <p>合规修复（H-01，公司31 DRAFT 凭证无法过账）：共享中心集团岗（如 GROUP_GL 集团总账会计）

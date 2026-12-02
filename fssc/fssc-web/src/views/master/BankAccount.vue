@@ -182,7 +182,7 @@ const formRules = computed(() => ({
 
 function companyName(id) {
   const c = companies.value.find((x) => x.id === id)
-  return c ? c.name : (id != null ? `编码 ${id}` : '—')
+  return c ? c.name : (id != null ? `公司${id}` : '—')
 }
 
 function rowClass({ row }) {

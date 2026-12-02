@@ -462,7 +462,7 @@ const trainRules = computed(() => ({
 
 const users = ref([])
 const shareType = ref('COST_CENTER')
-// 分摊方式恒有默认值（COST_CENTER）——挂 rules 纳入中央框架视野；
+// 分摊方式恒有默认值（COST_CENTER）——挂 rules 纳入中央框架门禁视野；
 // computed 包装只为给 el-form 一个可校验 model，v-model 仍绑 shareType ref 不动
 const shareForm = computed(() => ({ shareType: shareType.value }))
 const shareTypeRules = { shareType: commonRules.select('请选择分摊方式') }

@@ -63,6 +63,17 @@ public class DeliveryController {
     }
 
     /**
+     * 交单登记 / 条码补打的单据候选（跨制单人，D-G8-02）。
+     * 签收岗按单号或标题搜索已提交单据，不再受「我的单据」范围限制。
+     */
+    @GetMapping("/bill-candidates")
+    @RequiresPerm("sharing:delivery:pending")
+    public Result<PageResult<ExpBill>> billCandidates(PageQuery query,
+                                                      @RequestParam(required = false) String keyword) {
+        return Result.success(deliveryService.pageBillCandidates(query.getPageNum(), query.getPageSize(), keyword));
+    }
+
+    /**
      * 单条签收（支持签收备注）。
      * body 可省；Body: { "signRemark": "已当面清点" }
      */

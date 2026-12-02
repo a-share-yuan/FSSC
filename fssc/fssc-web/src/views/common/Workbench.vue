@@ -26,9 +26,13 @@
       <!-- 我的待办 -->
       <el-col :span="12">
         <el-card :header="$t('common.workbench.My')">
-          <div style="margin-bottom: 8px; display: flex; gap: 8px; align-items: center">
+          <div style="margin-bottom: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+            <el-date-picker v-model="todoRange" type="daterange" size="small" style="width: 250px"
+              value-format="YYYY-MM-DD" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期"
+              clearable @change="onTodoRangeChange" />
             <el-button size="small" @click="exportTableCsv('todo')">{{ $t('common.export') }}</el-button>
             <el-button v-if="todoSel.length" type="success" plain size="small" @click="exportSelected('todo')">导出选中({{ todoSel.length }})</el-button>
+            <span v-if="todoTruncated" style="color:#909399;font-size:12px">待办超过 200 条，时间筛选仅覆盖最近 200 条</span>
           </div>
           <SkeletonList v-if="loading.todo" :rows="8" :cols="5" />
           <el-table class="cm-target-workbench" :data="pagedTodo" size="small" stripe v-else max-height="320" :empty-text="$t('common.empty')" v-loading="loading.todo" @selection-change="(val) => todoSel = val" @row-dblclick="openTrace">
@@ -40,7 +44,7 @@
             </el-table-column>
             <el-table-column prop="title" label="标题" min-width="200" show-overflow-tooltip sortable />
             <el-table-column prop="taskName" label="节点" width="110" sortable />
-            <el-table-column label="操作" width="178" fixed="right">
+            <el-table-column label="操作" width="212" fixed="right">
               <template #default="{ row }">
                 <!-- 主入口——去业务处理页；始终可见，不依赖状态字段 -->
                 <el-button link type="primary" size="small" @click="goBiz(row, 'todo')">去处理</el-button>
@@ -53,6 +57,10 @@
                 </el-tooltip>
                 <el-tooltip content="全链路追溯" placement="top">
                   <el-button link size="small" @click="openTrace(row)"><el-icon><Connection /></el-icon></el-button>
+                </el-tooltip>
+                <!-- 影像预览：与任务池/付款卡同规则，无影像读权限的岗位不渲染入口 -->
+                <el-tooltip v-if="canImage" content="影像预览" placement="top">
+                  <el-button link size="small" :loading="imagingTaskId === row.taskId" @click="viewImages(row)"><el-icon><Picture /></el-icon></el-button>
                 </el-tooltip>
               </template>
             </el-table-column>
@@ -160,6 +168,51 @@
       </el-col>
     </el-row>
 
+    <!-- 消息提醒：聚合催办/超时/协同站内信（只读现有消息表，与通知中心同源） -->
+    <el-row :gutter="16" style="margin-top:16px">
+      <el-col :span="24">
+        <el-card>
+          <template #header>
+            <div class="card-head">
+              <span>消息提醒 <el-tag v-if="remindUnread" size="small" type="danger">{{ remindUnread }} 条未读</el-tag></span>
+              <div>
+                <el-button link type="primary" size="small" @click="loadRemind">刷新</el-button>
+                <el-button v-if="remindUnread" link type="primary" size="small" @click="readAllRemind">全部已读</el-button>
+              </div>
+            </div>
+          </template>
+          <el-tabs v-model="remindTab">
+            <el-tab-pane :label="`全部 (${reminds.length})`" name="all" />
+            <el-tab-pane :label="`催办/超时 (${remindUrge.length})`" name="urge" />
+            <el-tab-pane :label="`协同消息 (${remindCoop.length})`" name="coop" />
+          </el-tabs>
+          <SkeletonList v-if="loading.remind" :rows="5" :cols="5" />
+          <el-table v-else :data="pagedRemind" size="small" stripe max-height="300" empty-text="暂无提醒消息" v-loading="loading.remind">
+            <el-table-column label="类型" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" :type="remindTagType(row.msgType)">{{ msgTypeLabel(row.msgType) || row.msgType }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="content" label="内容" min-width="260" show-overflow-tooltip />
+            <el-table-column prop="createTime" label="时间" width="160" sortable :formatter="(row, col, val) => formatDateTime(val)" />
+            <el-table-column label="状态" width="80" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.isRead ? 'info' : 'danger'">{{ row.isRead ? '已读' : '未读' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openRemind(row)">查看</el-button>
+                <el-button v-if="!row.isRead" link size="small" @click="readRemind(row)">标记已读</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <TablePager :pager="pagerRemind" />
+        </el-card>
+      </el-col>
+    </el-row>
+
     <!-- 待派工任务池（共享运营，需 sharing:task:list） -->
     <el-row v-if="canPool" :gutter="16" style="margin-top:16px">
       <el-col :span="24">
@@ -237,27 +290,29 @@
 
   <CoachMark ref="wb" :guide-key="_guideKey" :selector="'.cm-target-workbench'" title="工作台" text="这里是您的工作台首页，可查看待办任务、单据统计和快捷入口。" />
 <BillTraceDrawer v-model="traceVisible" :bill-id="traceBillId" :biz-type="traceBizType" />
+<FileViewer ref="fileViewer" />
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { commonRules, validateForm } from '../../composables/useFormRules'
 import SkeletonList from '../../components/SkeletonList.vue'
 import {
   Money, Document, Wallet, CreditCard, Coin, Box, Files, DataAnalysis,
-  Check, Close, Connection,
+  Check, Close, Connection, Picture,
 } from '@element-plus/icons-vue'
 // billApi.myPage（费用域单表）已由 /tenant/workbench/my-documents 跨域查询替代，不再引入
-import { wfApi, flowApi, payApi, sharingApi, store, http } from '../../api'
+import { wfApi, flowApi, payApi, sharingApi, messageApi, imageApi, store, http } from '../../api'
 import { hasPerm } from '../../utils/perm'
 import { pathDenyReason, ensureMenuPaths } from '../../router/pathAccess'
 import { statusLabel as _billStatusLabel, statusType as _billStatusType, BillStatus } from '../../constants/billStatus'
-import { taskTypeLabel, poolStatusLabel, docTypeLabel, wfActionLabel } from '../../constants/enums'
+import { taskTypeLabel, poolStatusLabel, docTypeLabel, wfActionLabel, msgTypeLabel } from '../../constants/enums'
 import { formatDateTime } from '../../utils/format'
 import CoachMark from '@/components/CoachMark.vue'
 import BillTraceDrawer from '@/components/BillTraceDrawer.vue'
+import FileViewer from '@/components/FileViewer.vue'
 import { useTablePager } from '../../composables/useTablePager'
 import TablePager from '../../components/common/TablePager.vue'
 import { goBizPage, resolveBillRoute } from '@/utils/bizEntry'
@@ -277,6 +332,8 @@ const router = useRouter()
 // hasPerm 已抽取至 utils/perm（与 Pay.vue / FlowConfig.vue 共用，避免三份重复实现）
 const canPool = hasPerm('sharing:task:list')
 const canPay = hasPerm('pay:batch:list')
+// 影像预览入口门控码（与影像任务页同一读权限），无此权限时待办行不渲染影像按钮
+const canImage = hasPerm('image:batch:list')
 // 发票池数据面门控码（与 Approval.vue 同一规则），无此权限时「去处理」不落 #/invoice/query
 const canInvPool = hasPerm('inv:list')
 // 概览卡片等分铺满（隐藏权限不足的卡片后不留半行空白）
@@ -311,6 +368,39 @@ function openTrace(row) {
   traceBillId.value = row.bizId || row.billId || row.bill_id || row.id
   traceBizType.value = row.bizType || row.billType || null
   traceVisible.value = true
+}
+
+// 影像预览：待办行 → 影像批次（先按业务坐标精确查，查不到再按单号前缀兜底）→ 批次页 fileId → 通用查看器。
+// 复用影像任务页同一取数链路与 FileViewer，不另造查看器。
+const fileViewer = ref(null)
+const imagingTaskId = ref(null)
+async function viewImages(row) {
+  if (imagingTaskId.value) return
+  imagingTaskId.value = row.taskId
+  try {
+    const bizType = row.billType || row.bizType
+    const bizId = row.billId ?? row.bizId
+    let batches = []
+    if (bizType && bizId != null) {
+      batches = (await imageApi.batchList({ bizType, bizId, pageSize: 50 }, { silent: true })) || []
+    }
+    if (!batches.length && row.billNo) {
+      batches = (await imageApi.batchList({ keyword: row.billNo, pageSize: 50 }, { silent: true })) || []
+    }
+    if (!batches.length) { ElMessage.info('该单据暂无影像批次'); return }
+    const fileIds = []
+    for (const b of batches) {
+      const pgs = (await imageApi.pages(b.id, { silent: true })) || []
+      for (const p of pgs) if (p.fileId != null) fileIds.push(p.fileId)
+    }
+    if (!fileIds.length) { ElMessage.info('影像批次中暂无可预览的影像页'); return }
+    fileViewer.value?.open(fileIds, '单据影像：' + (row.billNo || row.title || ''))
+  } catch (e) {
+    if (e?.code === 4030) ElMessage.warning('无影像查看权限，请联系管理员开通')
+    else ElMessage.error(e.message)
+  } finally {
+    imagingTaskId.value = null
+  }
 }
 
 // 按单据类型进入对应业务处理页（携带 billNo/billId 供落地页定位）；未命中类型兜底打开追溯抽屉
@@ -421,12 +511,24 @@ const pagerPool = useTablePager({ mode: 'server', storageKey: 'wb_pool' })
 const pagerMine = useTablePager({ mode: 'server', storageKey: 'wb_mine' })
 const pagerCc = useTablePager({ mode: 'server', storageKey: 'wb_cc' })
 const pagerDone = useTablePager({ mode: 'server', storageKey: 'wb_done' })
+// 提醒消息一次取回本人最近 100 条后按页签本地切片（消息表无聚合查询端点，不新建表）
+const pagerRemind = useTablePager({ mode: 'local', storageKey: 'wb_remind' })
 const { pagedData: pagedTodo } = pagerTodo
 const { pagedData: pagedPool } = pagerPool
 const { pagedData: pagedMine } = pagerMine
 const { pagedData: pagedCc } = pagerCc
 const { pagedData: pagedDone } = pagerDone
-const loading = reactive({ todo: false, pool: false, mine: false, cc: false, done: false })
+const { pagedData: pagedRemind } = pagerRemind
+const loading = reactive({ todo: false, pool: false, mine: false, cc: false, done: false, remind: false })
+
+// 待办时间范围筛选：后端待办分页无时间参数，筛选时改取兼容端点全集（上限 200）本地过滤再切片；
+// 未筛选时保持原服务端分页路径不变
+const todoRange = ref(null)
+const todoTruncated = ref(false)
+function onTodoRangeChange() {
+  pagerTodo.resetPage()
+  loadTodo()
+}
 
 // 表格元数据：列定义 + 数据源 + selection + 文件名
 const TABLE_META = {
@@ -445,6 +547,21 @@ async function loadTodo() {
   loading.todo = true
   try {
     await pagerTodo.load(async ({ pageNum, pageSize }) => {
+      if (todoRange.value && todoRange.value.length === 2) {
+        const all = (await wfApi.todo({ limit: 200 })) || []
+        todoTruncated.value = all.length >= 200
+        const start = new Date(todoRange.value[0] + 'T00:00:00').getTime()
+        const end = new Date(todoRange.value[1] + 'T23:59:59.999').getTime()
+        const hit = all.filter((x) => {
+          const ts = new Date(x.createTime).getTime()
+          return Number.isFinite(ts) && ts >= start && ts <= end
+        })
+        const from = (pageNum - 1) * pageSize
+        todos.value = hit.slice(from, from + pageSize)
+        stats.todo = hit.length
+        return { list: todos.value, total: hit.length }
+      }
+      todoTruncated.value = false
       const r = await wfApi.todoPage({ pageNum, pageSize })
       todos.value = r?.list || []
       stats.todo = Number(r?.total) || todos.value.length
@@ -517,9 +634,66 @@ async function loadCc() {
   } catch (e) { ElMessage.error(e.message) } finally { loading.cc = false }
 }
 
+// ===== 消息提醒（催办/超时/协同）=====
+// 只读现有站内信（sys_message），本人视角免权限码（后端 /system/message/page 同站内信规则）。
+// 类型归类与通知中心 NotificationCenter 的配色表同源；未登记的新类型落「全部」页签，不静默丢弃。
+const remindTab = ref('all')
+const reminds = ref([])
+const remindUid = store.user?.userId ?? store.user?.id
+const URGE_TYPES = ['APPROVAL_URGE', 'TIMEOUT_REMINDER', 'TIMEOUT_ESCALATED', 'WF_STUCK_ALERT']
+const COOP_TYPES = ['CC_NOTICE', 'DELEGATE_NEW', 'DELEGATE_DONE', 'DELEGATE_TAKEOVER', 'WF_ADDSIGN']
+const remindUrge = computed(() => reminds.value.filter((m) => URGE_TYPES.includes(m.msgType)))
+const remindCoop = computed(() => reminds.value.filter((m) => COOP_TYPES.includes(m.msgType)))
+const remindFiltered = computed(() => (remindTab.value === 'urge' ? remindUrge.value : remindTab.value === 'coop' ? remindCoop.value : reminds.value))
+const remindUnread = computed(() => reminds.value.filter((m) => !m.isRead).length)
+watch(remindFiltered, (list) => { pagerRemind.setSource(list); pagerRemind.resetPage() }, { immediate: true })
+
+async function loadRemind() {
+  if (!remindUid) return
+  loading.remind = true
+  try {
+    // silent：辅助提醒面，拉取失败不弹全局错误（与通知中心同一规则，可点刷新重试）
+    const r = await messageApi.page({ receiverId: remindUid, pageNum: 1, pageSize: 100 }, { silent: true })
+    reminds.value = r?.records || r?.list || []
+  } catch { /* 忽略 */ } finally { loading.remind = false }
+}
+
+async function readRemind(row) {
+  try { await messageApi.read(row.id); row.isRead = 1 } catch (e) { ElMessage.error(e.message) }
+}
+
+/** 查看＝先回写已读再按消息自带链接直达（与通知中心点击行为一致）；链接失效不打断已读 */
+async function openRemind(row) {
+  if (!row.isRead) {
+    try { await messageApi.read(row.id); row.isRead = 1 } catch { /* 忽略 */ }
+  }
+  if (row.linkUrl) {
+    try { await router.push(row.linkUrl) } catch { /* 历史链接不在路由表时保持当前页 */ }
+  }
+}
+
+async function readAllRemind() {
+  try {
+    await messageApi.readAll(remindUid)
+    reminds.value.forEach((m) => { m.isRead = 1 })
+  } catch (e) { ElMessage.error(e.message) }
+}
+
+/** 类型标签配色：与通知中心同一张表，未登记类型落 info 直显原码 */
+function remindTagType(t) {
+  const map = {
+    APPROVAL: 'warning', APPROVAL_URGE: 'warning', CC_NOTICE: 'primary',
+    TIMEOUT_REMINDER: 'danger', TIMEOUT_ESCALATED: 'danger', WF_STUCK_ALERT: 'danger',
+    ALERT: 'danger', WF_ADDSIGN: 'warning',
+    DELEGATE_NEW: 'success', DELEGATE_DONE: 'success', DELEGATE_TAKEOVER: 'success',
+    ABNORMAL_INVOICE: 'danger', ARCHIVE_EXPIRE: 'info', DUP_GLOBAL: 'danger', RC_OVERDUE: 'danger',
+  }
+  return map[t] || 'info'
+}
+
 async function load() {
   // 只加载当前身份有权访问的数据源：无权限的卡片不渲染、也不发请求
-  const jobs = [loadTodo(), loadDone(), loadMine(), loadCc()]
+  const jobs = [loadTodo(), loadDone(), loadMine(), loadCc(), loadRemind()]
   if (canPool) jobs.push(loadPool())
   await Promise.all(jobs)
 

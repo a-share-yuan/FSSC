@@ -17,7 +17,7 @@ mvn spring-boot:run -Dspring-boot.run.arguments="--spring.config.import=optional
 cd fssc/fssc-web  && npm install && npm run dev
 ```
 
-> 本仓不含 dotenv 加载器 ⇒ `.env` 不会自动生效。源码调试用 `--spring.config.import=optional:file:<仓库根>/.env` 读入；
+> 本仓不含 dotenv 加载器 ⇒ `.env` 不会自动生效。源码本地验证用 `--spring.config.import=optional:file:<仓库根>/.env` 读入；
 > 打 jar 时先 `set -a && . ./.env && set +a` 导出为环境变量。
 > IDE 调试：导入 `fssc/fssc-server/` 为 Maven 工程，运行 `com.fssc.FsscApplication`。
 

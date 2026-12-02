@@ -76,6 +76,28 @@ public class SupplierRecon implements Serializable {
     /** LinkU侧供应商ID(partnerId) */
     private Long linkuPartnerId;
 
+    // ==================== 商超统一结算单绑定与权威金额回传（V1.6.138） ====================
+
+    /** 绑定商超统一结算单时间。 */
+    private LocalDateTime linkuBindTime;
+    /** 按商超申报的 AP 应付单号集合复算的权威应付额（FSSC 真值，不取商超上报值）。 */
+    private BigDecimal linkuApAmount;
+    /** 商超申报的 AR 费用额。FSSC 无 AR 费用模型，此值不做背书，仅参与 invoiceAmount 组合。 */
+    private BigDecimal linkuArExpenseAmount;
+    /** 回传状态：NONE 未绑定 / BOUND 已绑定待推送 / PUSHED 已成功 / FAILED 失败待重试。 */
+    private String linkuPushStatus;
+    /** 最近一次回传成功时间。 */
+    private LocalDateTime linkuPushTime;
+    /** 最近一次回传失败原因（不得包含密钥、token）。 */
+    private String linkuPushError;
+    /** 回传尝试次数（含重试）。 */
+    private Integer linkuPushTryCount;
+
+    public static final String LINKU_PUSH_NONE = "NONE";
+    public static final String LINKU_PUSH_BOUND = "BOUND";
+    public static final String LINKU_PUSH_PUSHED = "PUSHED";
+    public static final String LINKU_PUSH_FAILED = "FAILED";
+
     /** DRAFT待确认（已生成未发函，词面统一）/SENT已发函/CONFIRMED双方确认/DIFF有差异/RESOLVED差异已处理 */
     private String status;
     private String diffRemark;

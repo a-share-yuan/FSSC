@@ -30,6 +30,10 @@ export default [
   // 借款 / 还款（需求文档 4.4 / 4.5）
   { path: 'expense/loan', component: () => import('../../views/expense/LoanApply.vue'), meta: { title: i18n.global.t('router.expense.Loan') } },
   { path: 'expense/repay', component: () => import('../../views/expense/LoanApply.vue'), props: { mode: 'REPAY' }, meta: { title: '还款管理' } },
+  // 借款台账/账龄专页（资金岗催收视角：逐笔在贷＋期初导入，账龄分段与还款记录联查）
+  { path: 'expense/loan-ledger', component: () => import('../../views/expense/LoanLedger.vue'), meta: { title: '借款台账' } },
+  // 独立费用分摊单（跨组织分摊：申请→审批→按承担行生成目标组织报销草稿）
+  { path: 'expense/cost-share', component: () => import('../../views/expense/CostShare.vue'), meta: { title: '独立费用分摊' } },
   { path: 'expense/flow', component: () => import('../../views/system/FlowConfig.vue'), meta: { title: '流程设置' } },
   { path: 'approval', component: () => import('../../views/approval/Approval.vue'), meta: { title: i18n.global.t('router.expense.Approval') } },
   // 审批流看板（BPMN 定义 + 分支 + 实例监控）

@@ -103,8 +103,16 @@ public class TaxRefundService {
         t.setRefundNo(genNo());
         t.setStatus("DRAFT");
         t.setRefundedAmount(t.getRefundedAmount() == null ? BigDecimal.ZERO : t.getRefundedAmount());
-        // 三场景差异化金额校验与（容错）自动算税
-        t.setTaxAmount(differ(t));
+        // 三场景差异化金额校验与（容错）自动算税。
+        // 草稿态不套「可退额度>0」硬校验：留抵退税在尚无认证进项时也应允许先存草稿，
+        // 额度门槛（creditRefund）改到 submit 时执行，避免草稿阶段被业务额度闸卡死。
+        if ("CREDIT_REFUND".equals(t.getRefundType())) {
+            if (t.getTaxAmount() == null) {
+                t.setTaxAmount(BigDecimal.ZERO);
+            }
+        } else {
+            t.setTaxAmount(differ(t));
+        }
         // 留抵退税：锁定可退上限
         if ("CREDIT_REFUND".equals(t.getRefundType())) {
             BigDecimal quota = creditQuota();
@@ -112,6 +120,10 @@ public class TaxRefundService {
                 t.setAvgQuota(quota);
             }
         }
+        // 草稿也要落申请人/申请时间：列表「申请人/申请时间」列直接读这两列，
+        // 留空会让刚建的草稿显示为无主记录（D-G5-13）。提交时 submit 会再次覆盖为真实提交时点。
+        t.setApplyBy(userId());
+        t.setApplyTime(LocalDateTime.now());
         mapper.insert(t);
         return t.getId();
     }
@@ -123,6 +135,10 @@ public class TaxRefundService {
         orgGuard.assertVisible(t.getCompanyId(), t.getApplyBy() != null ? t.getApplyBy() : t.getCreateBy());
         if (!"DRAFT".equals(t.getStatus())) {
             throw new BizException(ErrorCode.PARAM_INVALID, "仅草稿可提交，当前状态不允许该操作");
+        }
+        // 草稿阶段放宽了留抵额度校验，提交时必须重新过闸（税额>0 且 ≤ 可退留抵余额）
+        if ("CREDIT_REFUND".equals(t.getRefundType())) {
+            creditRefund(t);
         }
         TaxRefund u = new TaxRefund();
         u.setId(id);

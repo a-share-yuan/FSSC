@@ -18,6 +18,14 @@ public class CrmCustomer extends TenantAuditBase {
     @NotBlank(message = "客户名称(customerName)不能为空")
     @Size(max = 128, message = "客户名称最多 128 个字符")
     private String customerName;
+    /**
+     * 统一社会信用代码/纳税人识别号——档案的法定唯一标识（uk_cust_tenant_tax）。
+     *
+     * <p>选填但填了必须租户内唯一：名称会重名、会改名、会多空格全角，只有税号能唯一认人。
+     * 开票/收款的购买方一律按此列匹配，不再按名称猜。</p>
+     */
+    @Size(max = 32, message = "税号最多 32 个字符")
+    private String taxNo;
     /** 往来类型：CUSTOMER 客户 / SUPPLIER 供应商 / VENDOR 服务商 */
     @NotBlank(message = "往来类型(customerType)不能为空")
     private String customerType;

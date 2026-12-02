@@ -333,7 +333,7 @@
 <script setup>
 import { onMounted, ref, nextTick, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { deliveryApi, billApi, orgApi } from '../../api'
+import { deliveryApi, orgApi } from '../../api'
 import BillTraceDrawer from '../../components/BillTraceDrawer.vue'
 import { BillStatus, STATUS_TYPE } from '@/constants/billStatus.js'
 import { formatDate, formatDateTime, showRowDetail } from '@/utils/format'
@@ -568,7 +568,7 @@ async function searchBills(query) {
   if (!query) { billOptions.value = []; return }
   billSearching.value = true
   try {
-    const d = await billApi.myPage({ pageNum: 1, pageSize: 20, keyword: query })
+    const d = await deliveryApi.billCandidates({ pageNum: 1, pageSize: 20, keyword: query })
     billOptions.value = d.list || []
   } catch (e) { billOptions.value = [] }
   finally { billSearching.value = false }
@@ -627,7 +627,7 @@ async function searchGenBill(query) {
   if (!query) { genBarcodeOptions.value = []; return }
   genBarcodeSearching.value = true
   try {
-    const d = await billApi.myPage({ pageNum: 1, pageSize: 20, keyword: query })
+    const d = await deliveryApi.billCandidates({ pageNum: 1, pageSize: 20, keyword: query })
     genBarcodeOptions.value = d.list || []
   } catch (e) { genBarcodeOptions.value = [] }
   finally { genBarcodeSearching.value = false }

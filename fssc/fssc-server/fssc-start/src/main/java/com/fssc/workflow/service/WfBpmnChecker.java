@@ -36,7 +36,7 @@ import java.util.Set;
 import org.xml.sax.InputSource;
 
 /**
- * BPMN 静态体检（批次 2 发版）。原实现只查"有没有配参与人"，改不了三类真事故：
+ * BPMN 静态体检（批次 2 发版门禁）。原实现只查"有没有配参与人"，改不了三类真事故：
  * ① role_code 写错或角色已停用 → 运行时零候选（批次 1 的 285 条 ESCALATE 就是被这个喂出来的）；
  * ② 节点无出流/从开始不可达 → 流程走到那儿直接卡死或永远走不到；
  * ③ 排他网关无显式默认流 → 金额缺失时 JUEL 全部条件为 false，Flowable 抛"没有可走的出线"。
@@ -550,7 +550,7 @@ public class WfBpmnChecker {
      * 治理校验②：分支变量白名单。
      * 网关条件表达式里引用的每个变量必须 ∈ {@link #BRANCH_VAR_WHITELIST}（＝ WfEngineFacade.start() 实际注入引擎的变量集），
      * 否则运行时该变量恒为 null → 条件求不出 → 分支永远无法选中（"看着能配、实际不生效"）。
-     * 直接引用未注入变量（含拼写错误，如 amout）一律标 error，发布（assertPublishable）会拦截。
+     * 直接引用未注入变量（含拼写错误，如 amout）一律标 error，发布门禁（assertPublishable）会拦截。
      * 经验证：全库 66 条条件表达式仅引用 {@code amount} 一个变量，本白名单覆盖全部已注入变量，
      * 不会对任何在用流程误报，仅拦截真正未注入/拼错的变量。
      */

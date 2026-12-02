@@ -115,7 +115,7 @@ const { t } = useI18n()
 
 const router = useRouter()
 
-// 概览计数（/tenant/workbench/dashboard 无权限；抄送计数取 /wf/query/cc/mine 的 total）
+// 概览计数（/tenant/workbench/dashboard 无权限门禁；抄送计数取 /wf/query/cc/mine 的 total）
 const stats = reactive({ todo: 0, mine: 0, done: 0, cc: 0 })
 const todoPreview = ref([])
 const loading = reactive({ todo: false })

@@ -69,7 +69,7 @@ public class ArMonthCloseService {
         if (!ArMonthClose.T_COST.equals(closeType)) {
             closeType = ArMonthClose.T_RECEIVABLE;
         }
-        Long cid = companyId != null ? companyId : UserContext.requireCompanyId();
+        Long cid = companyId == null ? 1L : companyId;
         Long exists = mapper.selectCount(new LambdaQueryWrapper<ArMonthClose>()
                 .eq(ArMonthClose::getCompanyId, cid)
                 .eq(ArMonthClose::getPeriod, period)
@@ -172,6 +172,13 @@ public class ArMonthCloseService {
         if (!ArMonthClose.ST_DATA_PULLED.equals(c.getStatus()) && !ArMonthClose.ST_GL_POSTED.equals(c.getStatus())) {
             throw new BizException(ErrorCode.PARAM_INVALID, "月结单 " + c.getCloseNo() + " 当前状态不可差异调整");
         }
+        // 调整说明是留痕字段，空说明落库等于「改过但说不清为什么改」——前后端都要拦。
+        // 前端原先只有一条 warning 提示（无红框、无表单校验），后端也照单全收，
+        // 于是空说明能一路写成一条状态迁移记录（V5 人工测试 7.2c）。
+        if (note == null || note.trim().isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "调整说明必填：请说明本次差异调整的原因（将写入审计轨迹）");
+        }
+        note = note.trim();
         String auditOldStatus = c.getStatus();
         String auditOldAdjustNote = c.getAdjustNote();
         Integer auditOldDiffFlag = c.getDiffFlag();
@@ -195,7 +202,16 @@ public class ArMonthCloseService {
         return c;
     }
 
-    /** 过总账：生成账期汇总凭证（借1122/贷6001，模拟推送 ERP 总账）。 */
+    /**
+     * 过总账：生成账期汇总凭证（借1122/贷6001，模拟推送 ERP 总账）。
+     *
+     * <p><b>零金额必须放行</b>：本期应收净额为 0（清库后重跑、或本期本来就没有应收）没有可过账的
+     * 金额，也生成不出凭证。原实现直接抛「扛数金额为0，无可过总账数据」，月结单就永久钉在
+     * 「已调整」——过总账/核对/关账三格全走不下去，应收月结闭环整条断在 7.2d（V5 人工测试 P0）。
+     * 现在零金额直接推进到「已过总账」（{@code voucherNo} 留空＝本项目无凭证），核对与关账照常可跑。
+     * 负数（红字冲销大于本期确认）由 {@link ArFlowVoucherService#generateMonthCloseVoucher}
+     * 反向出凭证，不再拦停。</p>
+     */
     @Transactional(rollbackFor = Exception.class)
     public ArMonthClose postGl(Long id) {
         ArMonthClose c = require(id);
@@ -203,15 +219,16 @@ public class ArMonthCloseService {
             throw new BizException(ErrorCode.PARAM_INVALID, "月结单 " + c.getCloseNo() + " 须先完成扛数与差异调整");
         }
         BigDecimal amount = c.getPulledAmount() == null ? BigDecimal.ZERO : c.getPulledAmount();
-        if (amount.signum() < 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "本期扛数为负（" + amount.toPlainString() + "），无可过总账数据；请核对红字应收单后再处理");
-        }
+        String voucherNo;
         if (amount.signum() == 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "扛数金额为0，无可过总账数据");
+            voucherNo = null;
+        } else if (c.getVoucherNo() != null && !c.getVoucherNo().isBlank()) {
+            // 幂等：重跑过总账（重复点击/网络重试）不再重复制单，沿用已生成的凭证号
+            voucherNo = c.getVoucherNo();
+        } else {
+            voucherNo = voucherService.generateMonthCloseVoucher(c.getTenantId(), c.getCompanyId(), amount,
+                    typeName(c.getCloseType()) + "过总账-" + c.getPeriod(), c.getId());
         }
-        String voucherNo = voucherService.generateMonthCloseVoucher(c.getTenantId(), c.getCompanyId(), amount,
-                typeName(c.getCloseType()) + "过总账-" + c.getPeriod(), c.getId());
         String auditOldStatus = c.getStatus();
         String auditOldVoucherNo = c.getVoucherNo();
         BigDecimal auditOldGlAmount = c.getGlAmount();
@@ -399,7 +416,7 @@ public class ArMonthCloseService {
     /** 账期关闭判定（蓝图规则6.5：关闭账期不允许再录入当月业务）。 */
     public boolean isClosed(Long companyId, String period) {
         Long n = mapper.selectCount(new LambdaQueryWrapper<ArMonthClose>()
-                .eq(ArMonthClose::getCompanyId, companyId != null ? companyId : UserContext.requireCompanyId())
+                .eq(ArMonthClose::getCompanyId, companyId == null ? 1L : companyId)
                 .eq(ArMonthClose::getPeriod, period)
                 .eq(ArMonthClose::getStatus, ArMonthClose.ST_CLOSED));
         return n != null && n > 0;

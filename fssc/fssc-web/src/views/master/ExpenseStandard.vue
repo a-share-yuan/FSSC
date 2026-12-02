@@ -43,7 +43,7 @@
         </el-table-column>
         <el-table-column label="控制方式" width="85" align="center">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.controlType === 'BLOCK' || row.controlType === 'HARD' ? 'danger' : 'warning'">{{ CONTROL_TEXT[row.controlType] || row.controlType }}</el-tag>
+            <el-tag size="small" :type="row.controlType === 'BLOCK' || row.controlType === 'HARD' ? 'danger' : row.controlType === 'AUTO' ? 'success' : 'warning'">{{ CONTROL_TEXT[row.controlType] || row.controlType }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="生效期" width="190">
@@ -118,6 +118,7 @@
           <el-form-item label="控制方式" prop="controlType" class="half">
             <el-radio-group v-model="form.controlType">
               <el-radio value="WARN">提示(可超)</el-radio>
+              <el-radio value="AUTO">自动(核减)</el-radio>
               <el-radio value="BLOCK">硬控(拦截)</el-radio>
             </el-radio-group>
           </el-form-item>
@@ -155,7 +156,7 @@ const { t } = useI18n()
 const CITY_LEVELS = { CITY_1: '一线城市', CITY_2: '二线城市', CITY_3: '三线及以下', ABROAD_1: '海外一类', ABROAD_2: '海外二类' }
 const STD_TYPES = { DAY: '每天限额', TIMES: '每次限额', MONTH: '每月限额', MEAL: '餐补/次', TRANSPORT: '交通/次' }
 // 库内实值有两套码：种子写 HARD，界面单选写 BLOCK，语义同为「超限拦截」——数据侧规则不一致
-const CONTROL_TEXT = { WARN: '提示', BLOCK: '硬控', HARD: '硬控' }
+const CONTROL_TEXT = { WARN: '提示', AUTO: '自动', BLOCK: '硬控', HARD: '硬控' }
 
 const rows = ref([])
 const companies = ref([])

@@ -57,7 +57,9 @@
       <el-table-column prop="createTime" label="提单时间" width="160"  sortable :formatter="(row, col, val) => formatDateTime(val)" />
       <el-table-column label="操作" width="230" fixed="right">
         <template #default="{ row }">
-          <el-button link size="small" type="primary" @click="openTrace(row)">追溯</el-button>
+          <!-- 批次未绑定业务单据时不能把批次 id 当单据主键去查全链路（会报「exp_bill 中不存在该主键」） -->
+          <el-button link size="small" type="primary" :disabled="!row.bizId"
+                     :title="row.bizId ? '' : '该批次未绑定业务单据，无法追溯'" @click="openTrace(row)">追溯</el-button>
           <el-button link size="small" type="primary" @click="viewPages(row)">查看影像</el-button>
           <el-button link size="small" type="primary" @click="toggleSeal(row)">{{ row.sealStatus === 'SEALED' ? '解锁' : '封单' }}</el-button>
           <el-button v-if="!row.reviewStatus || row.reviewStatus === 'PENDING'" link size="small" type="success" @click="setReview(row, 'OK')">审核通过</el-button>

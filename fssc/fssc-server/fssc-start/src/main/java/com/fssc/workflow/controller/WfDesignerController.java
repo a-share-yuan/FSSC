@@ -75,7 +75,7 @@ public class WfDesignerController {
     // UC08 流程合法性校验
 
     /**
-     * 校验逻辑抽到 {@link WfBpmnChecker}：发版与"参与人批量替换"共用同一道。
+     * 校验逻辑抽到 {@link WfBpmnChecker}：发版与"参与人批量替换"共用同一道门禁。
      * 原实现只查"有没有配参与人"，查不出角色码写错（运行时零候选）、节点不可达、网关缺默认流这三类会直接卡单的结构问题。
      */
     @RequiresPerm("wf:design:update")
@@ -141,7 +141,7 @@ public class WfDesignerController {
             }
             int approvals = walk(process, outs, startId, vars, trace, new LinkedHashSet<>());
             r.put("approvalSteps", approvals);
-            // 与发版同一套校验：预测顺手把结构问题带出来，设计器不必先点"校验"再点"模拟"
+            // 与发版门禁同一套校验：预测顺手把结构问题带出来，设计器不必先点"校验"再点"模拟"
             WfBpmnChecker.Report chk = bpmnChecker.check(bpmnXml);
             r.put("errors", chk.errors);
             r.put("warnings", chk.warnings);
@@ -403,6 +403,22 @@ public class WfDesignerController {
         return Result.success(m.getId());
     }
 
+    /** 一键复制：克隆模型 + 节点配置 + 路由配置（副本为草稿，路由默认停用，须人工发布/启用） */
+    @RequiresPerm("wf:design:update")
+    @OperLog(module = "WF_MODEL", operType = "INSERT", desc = "复制流程模型")
+    @PostMapping("/copy")
+    public Result<Map<String, Object>> copy(@RequestBody Map<String, Object> body) {
+        Long id;
+        try {
+            id = Long.valueOf(String.valueOf(body.get("id")));
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "请指定要复制的模型");
+        }
+        String modelKey = (String) body.get("modelKey");
+        String modelName = (String) body.get("modelName");
+        return Result.success(modelService.copy(id, modelKey, modelName));
+    }
+
     /**
      * 参与人批量替换：把某角色从所有流程节点上换成另一角色，
      * BPMN candidateGroups 与 wf_node_config 两侧同改并立即 publish（版本+1）。
@@ -430,7 +446,7 @@ public class WfDesignerController {
     // 在途影响面 / BPMN 仓库化
 
     /**
-     * 全库体检（只读）：把 wf_model 每个 modelKey 的最高版本逐个过一遍发布，
+     * 全库体检（只读）：把 wf_model 每个 modelKey 的最高版本逐个过一遍发布门禁，
      * 回传"哪个模型有几条 error/warning、是否金额分档、档位阈值、绑定哪些 bizType"。
      *
      * <p>用途＝金额网关新规则的回归基线：规则变更前/变更后各跑一次逐格比对，在用模型的 error 必须零新增

@@ -438,4 +438,24 @@ public class ReportQueryController {
         ScopeFilter f = resolveScope(false, false);
         return Result.success(reportMapper.treasuryFlow(bankAccount, period, f.companyId()));
     }
+
+    /** 21. 对公预付待冲销汇总：按往来单位汇总在途/已记账未冲销金额（口径见 ReportMapper.prepayOffsetSummary） */
+    @RequiresPerm("report:view")
+    @DataScope("对公待冲销汇总数据范围")
+    @ReportDomain("P2P")
+    @GetMapping("/prepay-offset")
+    public Result<List<Map<String, Object>>> prepayOffsetSummary() {
+        ScopeFilter f = resolveScope(true, true);
+        return Result.success(reportMapper.prepayOffsetSummary(f.companyId(), f.deptIds(), f.userId()));
+    }
+
+    /** 22. 对公预付待冲销明细：逐单列示，支持单号/往来单位关键字 */
+    @RequiresPerm("report:view")
+    @DataScope("对公待冲销明细数据范围")
+    @ReportDomain("P2P")
+    @GetMapping("/prepay-offset/detail")
+    public Result<List<Map<String, Object>>> prepayOffsetDetail(@RequestParam(required = false) String kw) {
+        ScopeFilter f = resolveScope(true, true);
+        return Result.success(reportMapper.prepayOffsetDetail(kw, f.companyId(), f.deptIds(), f.userId()));
+    }
 }

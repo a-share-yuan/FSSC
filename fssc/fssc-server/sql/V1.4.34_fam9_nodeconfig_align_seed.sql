@@ -36,7 +36,7 @@
 --  链上岗位"名实不符"（CLAIM_G1 Task_4/Task_5 两例）；
 --  无 DOA 主数据表（SHOW TABLES LIKE '%doa%' 空）⇒ 阈值只以字符串散落在各 BPMN，同岗位跨链不一致无法被校验发现；
 --  对公付款的"付款"与"账务"不在链上（监听器第 241/257/260/261 行自动产凭证、回写冲销、产 WAITING 付款记录、派作业链），
---  是粗粒度 sharing:task:receive/finish（ 同源）；
+--  门禁是粗粒度 sharing:task:receive/finish（ 同源）；
 --   R9-01 预付冲销链路（sumPrepayOffsets/writeBackPrepayOffsets）因全库 0 张 PREPAY 单而从未真实执行过。
 -- allow_transfer / multi_type / auto_pass_self / form_perm 一律不动（沿用批次1 定档）。
 -- 不删任何数据；回滚见 V1.4.34_fam9_nodeconfig_align_rollback.sql

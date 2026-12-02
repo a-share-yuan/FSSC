@@ -86,7 +86,7 @@
           <template #header><span style="color:#f56c6c">*</span>调入预算明细</template>
           <template #default="{ row }">
             <el-select v-model="row.budgetItemId" placeholder="选择预算明细" filterable size="small" style="width:100%">
-              <el-option v-for="b in budgetItems" :key="b.id" :label="b.dimKey + ' (' + fmt(b.totalAmount) + ')'" :value="b.id" />
+              <el-option v-for="b in budgetItems" :key="b.id" :label="dimLabel(b.dimKey) + ' (' + fmt(b.totalAmount) + ')'" :value="b.id" />
             </el-select>
           </template>
         </el-table-column>
@@ -94,7 +94,7 @@
           <template #header><span style="color:#f56c6c">*</span>调出预算明细</template>
           <template #default="{ row }">
             <el-select v-model="row.outItemId" placeholder="选择调出明细" filterable size="small" style="width:100%">
-              <el-option v-for="b in budgetItems" :key="b.id" :label="b.dimKey + ' (' + fmt(b.totalAmount) + ')'" :value="b.id" />
+              <el-option v-for="b in budgetItems" :key="b.id" :label="dimLabel(b.dimKey) + ' (' + fmt(b.totalAmount) + ')'" :value="b.id" />
             </el-select>
           </template>
         </el-table-column>
@@ -117,7 +117,7 @@
       </el-table>
       <template #footer>
         <el-button @click="dialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="dialog.saving" @click="save">提交</el-button>
+        <el-button type="primary" :loading="dialog.saving" @click="save">保存草稿</el-button>
       </template>
     </el-dialog>
 
@@ -234,7 +234,7 @@
 
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { budgetApi } from '../../api'
+import { budgetApi, orgApi, mdApi } from '../../api'
 import SkeletonList from '../../components/SkeletonList.vue'
 import BillTraceDrawer from '../../components/BillTraceDrawer.vue'
 import { BillStatus, STATUS_LABEL, STATUS_TYPE, statusLabel, statusType } from '@/constants/billStatus.js'
@@ -263,6 +263,52 @@ const keyword = ref('')
 const page = reactive({ current: 1, size: 10, total: 0 })
 const schemes = ref([])
 const budgetItems = ref([])
+/**
+ * 维度名映射：dimKey 形如「2026-COMPANY33-DEPT1302-ITEM335」。
+ *
+ * <p>下拉与只读列原先把 dimKey 原文直接摆出来（P3-02），用户看到的是「2026-COMPANY33-DEPT1302-ITEM335」，
+ * 等于让人按内部 id 选预算科目。这里按公司/部门/费用类型三张主数据补名称；
+ * 主数据没加载出来时退回「2026年 · 公司#33 · 部门#1302 · 费用项#335」的可读结构，
+ * 不再出现整串 dimKey 原文。</p>
+ */
+const dimNames = reactive({ company: {}, dept: {}, item: {} })
+
+function flattenInto(target, nodes, nameKeys) {
+  const walk = (arr) => (arr || []).forEach((n) => {
+    const name = nameKeys.map((k) => n?.[k]).find((v) => v)
+    if (n?.id != null && name) target[String(n.id)] = name
+    if (n?.children?.length) walk(n.children)
+  })
+  walk(nodes)
+}
+
+async function loadDimNames() {
+  // 三张主数据各自独立、失败不互相阻断：缺一张就只降级那一维的名字
+  orgApi.companyTree({ silent: true }).then((res) => flattenInto(dimNames.company, res, ['companyName', 'name', 'label'])).catch(() => {})
+  orgApi.deptTree(null, { silent: true }).then((res) => flattenInto(dimNames.dept, res, ['deptName', 'name', 'label'])).catch(() => {})
+  mdApi.expenseItems().then((d) => {
+    const arr = Array.isArray(d) ? d : (d?.list || [])
+    arr.forEach((x) => {
+      const name = x?.itemName || x?.name
+      if (x?.id != null && name) dimNames.item[String(x.id)] = (x.itemCode ? x.itemCode + ' ' : '') + name
+    })
+  }).catch(() => {})
+}
+
+/** dimKey → 可读维度名（公司 · 部门 · 费用类型） */
+function dimLabel(dimKey) {
+  const raw = String(dimKey || '').trim()
+  if (!raw) return '—'
+  const m = raw.match(/^(\d{4})-COMPANY(\d+)-DEPT(\d+)-ITEM(\d+)$/)
+  if (!m) return raw
+  const [, y, cid, did, iid] = m
+  return [
+    y + '年',
+    dimNames.company[cid] || ('公司#' + cid),
+    dimNames.dept[did] || ('部门#' + did),
+    dimNames.item[iid] || ('费用项#' + iid),
+  ].join(' · ')
+}
 
 const dialog = reactive({
   visible: false, saving: false,
@@ -367,7 +413,7 @@ async function save() {
       },
       lines: dialog.lines,
     })
-    ElMessage.success(t('budget.budgetAdjust.Submitted'))
+    ElMessage.success('已保存草稿，可在列表点【提交】进入审批流程')
     dialog.visible = false
     await loadList()
   } catch (e) { ElMessage.error(e.message) } finally { dialog.saving = false }
@@ -430,14 +476,14 @@ function addDetailLine() {
 /** 下拉选项文案：维度键 + 总额 */
 function itemOptionLabel(b) {
   const avail = Number(b.totalAmount || 0) + Number(b.adjustAmount || 0) - Number(b.occupyAmount || 0) - Number(b.usedAmount || 0)
-  return `${b.dimKey}（总额 ${fmt(b.totalAmount)} / 可用 ${fmt(avail)}）`
+  return `${dimLabel(b.dimKey)}（总额 ${fmt(b.totalAmount)} / 可用 ${fmt(avail)}）`
 }
 
 /** 只读展示：id → 可读维度键 */
 function itemLabel(id) {
   if (!id) return '—'
   const b = budgetItems.value.find((x) => x.id === id)
-  return b ? b.dimKey : `明细#${id}`
+  return b ? dimLabel(b.dimKey) : `明细#${id}`
 }
 
 async function saveDetail() {
@@ -497,6 +543,8 @@ function fmt(v) {
 }
 
 onMounted(async () => {
+  // 维度名并行拉取，不阻塞列表首屏；下拉用到时通常已就位
+  loadDimNames()
   try {
     const r = await budgetApi.schemePage({ pageNum: 1, pageSize: 200 })
     schemes.value = r?.list || r?.records || []

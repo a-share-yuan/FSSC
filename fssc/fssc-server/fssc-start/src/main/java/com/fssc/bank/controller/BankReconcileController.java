@@ -146,8 +146,9 @@ public class BankReconcileController {
     public Result<PageResult<RcReceivable>> claimableReceivables(
             @RequestParam(defaultValue = "1") long pageNum,
             @RequestParam(defaultValue = "10") long pageSize,
-            @RequestParam(required = false) String keyword) {
-        return Result.success(reconcileService.claimableReceivables(pageNum, pageSize, keyword));
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Long statementId) {
+        return Result.success(reconcileService.claimableReceivables(pageNum, pageSize, keyword, statementId));
     }
 
     // 余额快照（衔接未达账项调节表 / TR05）

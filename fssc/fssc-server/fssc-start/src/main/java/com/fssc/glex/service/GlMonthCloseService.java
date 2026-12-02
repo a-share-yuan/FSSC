@@ -271,7 +271,7 @@ public class GlMonthCloseService {
         int year = Integer.parseInt(period.substring(0, 4));
         int month = Integer.parseInt(period.substring(4, 6));
         Long tenantId = TenantContext.getTenantId();
-        Long comp = companyId != null ? companyId : UserContext.requireCompanyId();
+        Long comp = companyId != null ? companyId : 1L;
 
         // 去重/在途守卫：按同公司+期间最新一条月结记录判定
         //  - CLOSED：已月结且未反结账，拒绝重复月结（防双击/重跑多行）
@@ -454,11 +454,7 @@ public class GlMonthCloseService {
         }
         int year = Integer.parseInt(period.substring(0, 4));
         int month = Integer.parseInt(period.substring(4, 6));
-        if (e.getCompanyId() == null) {
-            log.error("月结单 {} 缺少 company_id，无法回写关账（不回退公司 1，避免把结果记到别的公司）", e.getCloseNo());
-            return;
-        }
-        Long comp = e.getCompanyId();
+        Long comp = e.getCompanyId() != null ? e.getCompanyId() : 1L;
         String stamp = LocalDateTime.now()
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
 
@@ -657,7 +653,7 @@ public class GlMonthCloseService {
      * </ol>
      *
      * @param period 会计期间 yyyyMM
-     * @param companyId 结账公司（空则取当前登录人的纳税主体，与 close 同一规则）
+     * @param companyId 结账公司（空则 1，与 close 同一规则）
      * @return 反结账日志行（gl_month_close，status=UNCLOSED）
      */
     @Transactional(rollbackFor = Exception.class)
@@ -667,7 +663,7 @@ public class GlMonthCloseService {
         int year = Integer.parseInt(period.substring(0, 4));
         int month = Integer.parseInt(period.substring(4, 6));
         Long tenantId = TenantContext.getTenantId();
-        Long comp = companyId != null ? companyId : UserContext.requireCompanyId();
+        Long comp = companyId != null ? companyId : 1L;
 
         // ① 角色校验：财务总监(CFO) 或 租户管理员
         Long operUser = userId();

@@ -58,7 +58,7 @@ const { t } = useI18n()
 const router = useRouter()
 
 // 后端 /wf/query/cc/mine 与 /wf/query/cc/{id}/read 现同为「本人视角免权限码」
-// （列表本就无，已读端点若挂 wf:cc:update——只授 CONFIG_ADMIN／FIN_MANAGER／IT_ADMIN，
+// （列表本就无门禁，已读端点若挂 wf:cc:update——只授 CONFIG_ADMIN／FIN_MANAGER／IT_ADMIN，
 // 而实际收到抄送的业务岗位皆不持 ⇒ 按钮不渲染、is_read 恒 0）。
 // 前端随之撤掉 hasPerm 预判：按钮对收件人本人恒可见，越权由服务端按归属判据拦。
 

@@ -3,8 +3,10 @@ package com.fssc.sharing.controller;
 import com.fssc.common.core.PageQuery;
 import com.fssc.common.core.PageResult;
 import com.fssc.common.core.Result;
+import com.fssc.framework.log.OperLog;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import com.fssc.sharing.entity.VoucherTemplate;
+import com.fssc.sharing.entity.VoucherTemplateLine;
 import com.fssc.sharing.service.VoucherTemplateService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -62,6 +64,21 @@ public class VoucherTemplateController {
     @PostMapping("/{id}/delete")
     public Result<Void> delete(@PathVariable Long id) {
         voucherTemplateService.delete(id);
+        return Result.success();
+    }
+
+    /** 行定义查询：与 page/getById 同口径登录即可读（制证排查需要看行配置） */
+    @GetMapping("/{id}/lines")
+    public Result<List<VoucherTemplateLine>> lines(@PathVariable Long id) {
+        return Result.success(voucherTemplateService.listLines(id));
+    }
+
+    /** 行定义整表重存；空列表＝回到单借贷科目对兜底路径 */
+    @RequiresPerm("sharing:config")
+    @OperLog(module = "SHARING", operType = "UPDATE", desc = "凭证模板-行定义保存")
+    @PostMapping("/{id}/lines")
+    public Result<Void> saveLines(@PathVariable Long id, @RequestBody List<VoucherTemplateLine> lines) {
+        voucherTemplateService.saveLines(id, lines);
         return Result.success();
     }
 }

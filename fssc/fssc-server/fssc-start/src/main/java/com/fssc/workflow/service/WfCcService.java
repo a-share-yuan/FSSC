@@ -255,7 +255,7 @@ public class WfCcService {
     /**
      * 抄送已读回写。
      *
-     * <p><b>为什么改</b>：{@code wf_cc.is_read} 是<b>收件人的个人状态</b>，不是流程管理动作，
+     * <p><b>为什么改门禁</b>：{@code wf_cc.is_read} 是<b>收件人的个人状态</b>，不是流程管理动作，
      * 而端点挂 {@code wf:cc:update}——该码在授权表里只授 CONFIG_ADMIN／FIN_MANAGER／IT_ADMIN 三岗，
      * 实际收到抄送的岗位
      * 一个都不持 ⇒
@@ -266,7 +266,7 @@ public class WfCcService {
      * <p><b>规则</b>：与 {@code GET /cc/mine} 的「本人视角免权限码」一致——自己的抄送行不需要权限码；
      * 持 {@code wf:cc:update}（或通配 {@code *:*:*}）者仍可代人标记，原维护通道不缩。
      *
-     * <p><b>归属校验必须留着</b>：去掉权限码不等于去掉。{@code wf_cc.id} 是自增主键、可枚举，
+     * <p><b>归属校验必须留着</b>：去掉权限码不等于去掉门禁。{@code wf_cc.id} 是自增主键、可枚举，
      * 无归属判据时任一登录用户可把全库抄送行刷成已读，收件人再也看不出哪条没看过。
      * 跨租户由 MyBatis-Plus 租户拦截器在 {@code selectById} 上天然收敛。
      *

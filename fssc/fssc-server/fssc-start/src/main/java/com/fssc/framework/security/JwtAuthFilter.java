@@ -65,6 +65,17 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             // LinkU 开放接口（BCP → FSSC 数据通道）：外部系统匿名调用，
             // 安全由 HMAC 验签 + 时间窗 + 去重把关（LinkuOpenGuard），白名单只免除 Token 必填。
             "/api/open/linku/**",
+            // 商超通道（LinkU-market → FSSC）：与上面 BCP 通道物理隔离 —— 独立密钥
+            // （fssc.linku.market.secret）、独立前缀、独立端点。白名单只免除 Token 必填，
+            // 安全仍由 LinkuOpenGuard 的 HMAC 验签 + 时间窗 + 去重把关。
+            "/api/open/linku-market/**",
+            // 组织/人员外部同步入站通道：外部 HR/OA 匿名调用，令牌即 ext_interface_config.api_key，
+            // 未配置启用的通道一律拒绝（ExtSyncService 内 fail-closed），白名单只免除 Token 必填。
+            "/api/open/ext-sync/**",
+            // 会计档案桥接通道（独立会计档案系统 → FSSC）：外部系统匿名调用，
+            // 安全由 HMAC 验签 + 时间窗把关（ArchiveBridgeGuard），白名单只免除 Token 必填。
+            // 租户、方法、路径均参与签名原文，故请求头里的租户不可篡改 —— 与 JWT 的 tenant 声明等价。
+            "/api/archive-bridge/**",
             "/error",
             "/favicon.ico"
     );

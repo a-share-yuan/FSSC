@@ -452,13 +452,10 @@ public class ArFlowController {
         for (Map<String, Object> row : parsed.rows()) {
             try {
                 String customerName = (String) row.get("customerName");
-                CrmCustomer cust = crmCustomerMapper.selectOne(
-                        new LambdaQueryWrapper<CrmCustomer>()
-                                .eq(CrmCustomer::getCustomerName, customerName)
-                                .last("LIMIT 1"));
-                if (cust == null) {
-                    throw new BizExceptionLike("客户 " + customerName + " 不存在于客户主数据");
-                }
+                // 收款模板只给客户名称、不给税号/编码 ⇒ 名称必须唯一命中。
+                // 旧写法 last("LIMIT 1")：同名两条时永远静默取 ID 小的那条，另一条的款永远收不到、
+                // 对账单永远对不平，而且从报错里看不出错在哪。
+                CrmCustomer cust = resolveImportCustomer(customerName);
                 RcReceipt r = new RcReceipt();
                 r.setCustomerId(cust.getId());
                 Object no = row.get("receiptNo");
@@ -495,6 +492,35 @@ public class ArFlowController {
         out.put("created", created);
         out.put("errors", parsed.errors());
         return Result.success(out);
+    }
+
+    /**
+     * 收款模板里的客户名称解析：必须唯一命中。
+     *
+     * <p>同名两条时不再"取 ID 小的那条"——那会让另一条的应收永远收不到款、对账单永远对不平，
+     * 而且报错里看不出来。命中多条一律报错，把问题交回建档环节（合并/停用重复档案）。</p>
+     */
+    private CrmCustomer resolveImportCustomer(String customerName) {
+        if (customerName == null || customerName.isBlank()) {
+            throw new BizExceptionLike("客户名称为空");
+        }
+        String key = customerName.replaceAll("[\\s\\u3000]+", "");
+        List<CrmCustomer> hits = crmCustomerMapper.selectList(
+                new LambdaQueryWrapper<CrmCustomer>()
+                        .apply("REGEXP_REPLACE(IFNULL(customer_name,''), '[\\\\s]', '') = {0}", key)
+                        .orderByAsc(CrmCustomer::getId)
+                        .last("LIMIT 5"));
+        if (hits.isEmpty()) {
+            throw new BizExceptionLike("客户 " + customerName + " 不存在于客户主数据");
+        }
+        if (hits.size() > 1) {
+            String codes = hits.stream()
+                    .map(c -> c.getCustomerCode() + "(" + c.getCustomerName() + ")")
+                    .collect(java.util.stream.Collectors.joining("、"));
+            throw new BizExceptionLike("客户名称「" + customerName + "」在客户主数据命中 " + hits.size() + " 条："
+                    + codes + "。同一企业只应有一条档案，请先在【基础档案›客户档案】合并或停用重复档案后再导入");
+        }
+        return hits.get(0);
     }
 
     /** 轻量异常：复用 BizException 语义但避免在 controller 里扩散错误码导入 */

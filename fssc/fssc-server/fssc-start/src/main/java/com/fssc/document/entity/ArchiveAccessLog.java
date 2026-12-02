@@ -20,6 +20,9 @@ public class ArchiveAccessLog implements Serializable {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    /** 调阅申请单号（JY+yyyyMMdd+流水）：wf_instance/wf_task 的 biz_no 取此列，待办与全链路追溯按它检索 */
+    private String accessNo;
+
     @TableField(fill = FieldFill.INSERT)
     private Long tenantId;
 

@@ -382,7 +382,7 @@ public class MdInventoryService {
      * <p>仓库之所以必输：{@link #buildKeyWrapper} 对 warehouseId 用的是条件 eq，留空时
      * 「itemCode + limit 1」会命中该物料在**任意仓库**的一行存货并据此核减——发错仓、扣错账。
      * 计价方式（priceMethod）前端已必输，但后端新建存货行目前固定按移动平均（MA）写入数据库、
-     * 未消费该字段，故此处不做后端断言（按已知缺陷处理，避免造出"校验了却没用"的假）。
+     * 未消费该字段，故此处不做后端断言（按已知缺陷处理，避免造出"校验了却没用"的假门禁）。
      */
     private void requireManual(MdInventory key) {
         if (key == null || !StringUtils.hasText(key.getItemCode())) {

@@ -108,9 +108,11 @@ public class TreasuryBizAction implements WfBizAction {
             if (approved) {
                 // 审计扩面：改状态前采集旧值
                 String oldStatus = t.getStatus();
+                // 执行节点已在流程内完成时，单据可能已是 PAID：流程收尾不得把 PAID 回退成 APPROVED
+                String targetStatus = "PAID".equals(oldStatus) ? "PAID" : "APPROVED";
                 TrTransfer upd = new TrTransfer();
                 upd.setId(id);
-                upd.setStatus("APPROVED");
+                upd.setStatus(targetStatus);
                 trTransferMapper.updateById(upd);
                 Map<String, Object> auditBefore = new LinkedHashMap<>();
                 auditBefore.put("status", oldStatus);
@@ -119,7 +121,7 @@ public class TreasuryBizAction implements WfBizAction {
                 auditTrailService.recordUpdate(event.getBizType(), id, t.getTransferNo(), "tr_transfer",
                         String.valueOf(id), auditBefore, auditAfter,
                         "审批通过" + (event.getComment() == null || event.getComment().isBlank() ? "" : "：" + event.getComment()));
-                log.info("资金调拨单 {} 审批通过: DRAFT → APPROVED", t.getTransferNo());
+                log.info("资金调拨单 {} 流程收尾: {} → {}", t.getTransferNo(), oldStatus, targetStatus);
                 try {
                     voucherService.generateTransferVoucher(t, event.getBizType());
                 } catch (Exception vex) {

@@ -1774,6 +1774,43 @@ public class BudgetService {
         return done;
     }
 
+    /**
+     * 预提/待摊<b>部分「预算冲回」</b>：按指定金额释放本单占用（下推报销核销用）。
+     *
+     * <p>与 {@link #releaseAccrualOccupy} 的差别只在释放量：整单冲销是「单据不成立了」，
+     * 下推报销是「这笔预提已被实际发生的费用替换」——只该放掉被替换的那一部分，
+     * 否则部分报销会把整笔预提额度提前放回，预算执行数偏低。</p>
+     *
+     * <p>跨多预算行时按行净占用从前往后释放，累计不超 {@code amount}；
+     * 释放量最终由 {@link #release} 按净占用截断，不会放成负数。</p>
+     *
+     * @return 实际释放的预算行数
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int releaseAccrualOccupyPartial(String bizType, Long bizId, String bizNo, BigDecimal amount) {
+        if (bizId == null || amount == null || amount.signum() <= 0) {
+            return 0;
+        }
+        BigDecimal remain = amount;
+        int done = 0;
+        for (Long itemId : bgOccupyMapper.selectOccupiedItemsByBiz(bizType, bizId)) {
+            if (remain.signum() <= 0) {
+                break;
+            }
+            BigDecimal net = nvl(bgOccupyMapper.sumNetOccupyByItemAndBiz(itemId, bizId, bizType, false));
+            if (net.signum() <= 0) {
+                continue;
+            }
+            BigDecimal take = net.min(remain);
+            release(itemId, take, bizType, bizId, bizNo);
+            remain = remain.subtract(take);
+            done++;
+        }
+        log.info("预提/待摊 {} 按报销核销部分冲回：申请 {}，释放 {} 行，剩余未释放 {}",
+                bizNo, amount, done, remain);
+        return done;
+    }
+
     // 调整单
 
     /**
@@ -2493,6 +2530,14 @@ public class BudgetService {
                 itemMap.put(bi.getItemId(), mdExpenseItemMapper.selectById(bi.getItemId()));
             }
         }
+        // 上期实际对照索引：同维度上一期间的核销数。键不含方案 id——方案按年度立，
+        // 1 月的上期（上年 12 月）与全年行的上期（上年全年）都落在别的方案里
+        Map<String, BigDecimal> prevUsedByKey = new HashMap<>();
+        for (BgItem bi : items) {
+            prevUsedByKey.merge(dimPeriodKey(bi.getDimKey(), bi.getBudgetYear(), bi.getBudgetPeriod()),
+                    orZero(bi.getUsedAmount()), BigDecimal::add);
+        }
+        Map<Long, BigDecimal> adjustNet = approvedAdjustNetByItem();
         List<Map<String, Object>> out = new ArrayList<>();
         for (BgItem bi : items) {
             if (deptId != null && !deptId.equals(bi.getDeptId())) continue;
@@ -2516,14 +2561,69 @@ public class BudgetService {
             m.put("deptId", bi.getDeptId());
             m.put("deptName", dept == null ? "" : nvlStr(dept.getDeptName()));
             m.put("dimKey", bi.getDimKey());
+            m.put("budgetYear", bi.getBudgetYear());
             m.put("period", bi.getBudgetPeriod() == null || bi.getBudgetPeriod() == 0 ? "全年" : String.valueOf(bi.getBudgetPeriod()));
             m.put("total", total);
+            // 调整额度单列＝已审批调剂流水净额；total 已含调整，此列供「本期调整额度」对照展示
+            m.put("adjustAmount", adjustNet.getOrDefault(bi.getId(), BigDecimal.ZERO));
             m.put("occupy", occupy);
             m.put("writeOff", used);
             m.put("balance", total.subtract(occupy).subtract(used));
+            m.put("executionRate", execRateOf(bi));
+            // 上期实际对照：月度行取上一月（1 月取上年 12 月），全年行取上年全年；无上期行时为 null
+            int p = bi.getBudgetPeriod() == null ? 0 : bi.getBudgetPeriod();
+            Integer prevYear = bi.getBudgetYear();
+            int prevP;
+            if (p > 1) {
+                prevP = p - 1;
+            } else if (p == 1) {
+                prevYear = prevYear == null ? null : prevYear - 1;
+                prevP = 12;
+            } else {
+                prevYear = prevYear == null ? null : prevYear - 1;
+                prevP = 0;
+            }
+            m.put("prevActual", prevYear == null ? null
+                    : prevUsedByKey.get(dimPeriodKey(bi.getDimKey(), prevYear, prevP)));
+            m.put("prevPeriod", prevYear == null ? null : (prevP == 0 ? prevYear + "年全年" : prevYear + "年" + prevP + "月"));
             out.add(m);
         }
         return out;
+    }
+
+    private static String dimPeriodKey(String dimKey, Integer year, Integer period) {
+        return dimKey + "|" + year + "|" + (period == null ? 0 : period);
+    }
+
+    /**
+     * 已审批预算调整单的逐明细净额（调入为正、调出为负）。
+     * 不直接读 bg_item.adjust_amount：结余结转也并入该列，会把结转额误算成调剂额。
+     * 符号规则与 {@code approveAdjust} 的并入逻辑逐字一致（CUT 取负、TRANSFER 记调出方负额）。
+     */
+    private Map<Long, BigDecimal> approvedAdjustNetByItem() {
+        Map<Long, BigDecimal> net = new HashMap<>();
+        List<BgAdjust> approved = bgAdjustMapper.selectList(
+                new LambdaQueryWrapper<BgAdjust>().eq(BgAdjust::getStatus, "APPROVED"));
+        if (approved.isEmpty()) {
+            return net;
+        }
+        Map<Long, String> typeById = new HashMap<>();
+        for (BgAdjust a : approved) {
+            typeById.put(a.getId(), a.getAdjustType());
+        }
+        List<BgAdjustLine> lines = new ArrayList<>();
+        for (Long adjustId : typeById.keySet()) {
+            lines.addAll(bgAdjustLineMapper.selectByAdjustId(adjustId));
+        }
+        for (BgAdjustLine line : lines) {
+            String type = typeById.get(line.getAdjustId());
+            BigDecimal amt = orZero(line.getAmount());
+            net.merge(line.getBudgetItemId(), "CUT".equals(type) ? amt.negate() : amt, BigDecimal::add);
+            if ("TRANSFER".equals(type) && line.getOutItemId() != null) {
+                net.merge(line.getOutItemId(), amt.negate(), BigDecimal::add);
+            }
+        }
+        return net;
     }
 
     private String nvlStr(String v) {

@@ -13,7 +13,7 @@ import java.util.List;
 /**
  * 登录菜单树（/api/tenant/system/menu/tree）。
  * 任何已登录租户用户可调（动态路由基础）；菜单内容已按 角色权限 ∩ 套餐功能 裁剪，
- * 无需额外权限 —— 越权内容根本不会出现在树里。
+ * 无需额外权限门禁 —— 越权内容根本不会出现在树里。
  */
 @RestController
 @RequestMapping("/api/tenant/system/menu")

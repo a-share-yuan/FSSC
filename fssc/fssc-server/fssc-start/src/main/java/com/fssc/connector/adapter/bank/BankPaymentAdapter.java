@@ -1,6 +1,5 @@
 package com.fssc.connector.adapter.bank;
 
-import com.fssc.bank.gateway.BankGateway;
 import com.fssc.connector.adapter.ChannelAdapter;
 import com.fssc.connector.api.ChannelRequest;
 import com.fssc.connector.api.ChannelResponse;
@@ -67,7 +66,7 @@ public class BankPaymentAdapter implements ChannelAdapter {
             log.error("[银企直联] 通道调用异常 capability={} key={}",
                     (request == null) ? null : request.capability(),
                     (request == null) ? null : request.idempotencyKey(), e);
-            return ChannelResponse.fail("银企直联调用异常：" + e.getMessage());
+            return ChannelResponse.fail("银企直集成验证用异常：" + e.getMessage());
         }
     }
 }

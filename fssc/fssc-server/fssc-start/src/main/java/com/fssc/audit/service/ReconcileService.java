@@ -132,6 +132,19 @@ public class ReconcileService {
         long voucherCnt = voucherMapper.selectCount(new LambdaQueryWrapper<OpVoucher>()
                 .eq(OpVoucher::getBillId, bill.getId())
                 .in(OpVoucher::getSourceType, VoucherService.EXPENSE_BILL_SOURCES));
+        // 制证失败留痕优先判：审批回调已明确写下 exp_bill.ext_json.voucherPending，
+        // 却因为没有凭证而被下面「凭证 0 条 且 付款 0 条」的合取判据放过——而审批通过必然建
+        // WAITING 付款记录，付款条数恒 ≥1 ⇒ 这条合取永远为假，「已审批 + 制证失败」在本系统里
+        // 没有任何自动巡检会发现（现场只能靠人在凭证台账里肉眼找"少了哪张"）。
+        // 这里按留痕直判，不引新规则：有标记且无凭证＝确定异常，不会误报无需出证的单据。
+        if (voucherCnt == 0 && bill.getExtJson() != null
+                && bill.getExtJson().contains("voucherPending")) {
+            upsert(bill, "VOUCHER",
+                    "审批通过的单据应有记账凭证",
+                    "凭证 0 条 / 单据已留痕 voucherPending",
+                    "单据已 " + st + " 但制证失败（voucherPending），需在凭证台账补生成", count);
+            return;
+        }
         long payCnt = paymentMapper.selectCount(new LambdaQueryWrapper<ExpBillPayment>()
                 .eq(ExpBillPayment::getBillId, bill.getId()));
         if (voucherCnt == 0 && payCnt == 0) {

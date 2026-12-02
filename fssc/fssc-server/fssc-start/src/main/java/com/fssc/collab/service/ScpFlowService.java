@@ -7,12 +7,9 @@ import com.fssc.collab.entity.ScpBill;
 import com.fssc.collab.mapper.ScpBillMapper;
 import com.fssc.common.core.ErrorCode;
 import com.fssc.common.exception.BizException;
-import com.fssc.framework.security.UserContext;
 import com.fssc.framework.tenant.TenantContext;
 import com.fssc.connector.api.ChannelResponse;
 import com.fssc.connector.api.ConnectorFacade;
-import com.fssc.system.entity.SysCompany;
-import com.fssc.system.mapper.SysCompanyMapper;
 import com.fssc.system.service.ConfigService;
 import java.util.ArrayList;
 import lombok.RequiredArgsConstructor;
@@ -50,7 +47,6 @@ public class ScpFlowService {
     private final ApMonthCloseService monthCloseService;
     private final CollabSyncService syncService;
     private final ConnectorFacade connector;
-    private final SysCompanyMapper sysCompanyMapper;
 
     /**
      * 供应商确认对账单+申请开票后的数据落地（打通点1/2）：
@@ -294,7 +290,7 @@ public class ScpFlowService {
             throw new BizException(ErrorCode.PARAM_INVALID, "单据 " + b.getBillNo() + " 须票核成功后才能记账");
         }
         String period = YearMonth.now().toString();
-        if (monthCloseService.isFrozen(companyIdOf(b), period)) {
+        if (monthCloseService.isFrozen(1L, period)) {
             syncService.log(CollabSyncLog.IF_SCP_MATCH_POST, "SCP_TO_EBS", b.getBillNo(),
                     CollabSyncLog.ST_FAILED, "关账冻结：期间 " + period + " 禁止发送数据至ERP产生凭证", null);
             throw new BizException(ErrorCode.PARAM_INVALID, "关账冻结：期间 " + period + " 禁止发送数据至ERP产生凭证");
@@ -331,23 +327,6 @@ public class ScpFlowService {
         b.setFailReason(null);
         mapper.updateById(b);
         return b;
-    }
-
-    /**
-     * SCP 单据所属公司：优先按购方公司代码（buyerCompanyCode）回查 sys_company；
-     * 代码缺失或未建档时退回当前登录人的纳税主体——不再把全部 SCP 单据按公司 1 判定关账冻结。
-     */
-    private Long companyIdOf(ScpBill b) {
-        if (StringUtils.hasText(b.getBuyerCompanyCode())) {
-            SysCompany c = sysCompanyMapper.selectOne(new LambdaQueryWrapper<SysCompany>()
-                    .eq(SysCompany::getCompanyCode, b.getBuyerCompanyCode().trim())
-                    .last("LIMIT 1"));
-            if (c != null) {
-                return c.getId();
-            }
-            log.warn("[SCP] 购方公司代码 {} 未在 sys_company 建档，关账校验退回当前登录人公司", b.getBuyerCompanyCode());
-        }
-        return UserContext.requireCompanyId();
     }
 
     /** 集中认证（打通点6）：记账成功 → 认证完成（最终状态）。 */

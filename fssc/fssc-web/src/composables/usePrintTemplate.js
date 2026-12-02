@@ -21,7 +21,9 @@
  */
 
 import { ref } from 'vue'
-import request from '@/utils/request'
+// 复用全局 http（baseURL=/api，响应拦截器已解包 body.data）；
+// 原 '@/utils/request' 在本工程不存在，直接引入会断构建
+import { http as request } from '../api'
 
 /**
  * 离线兜底模板（后端不可达时用）。
@@ -84,11 +86,13 @@ export function usePrintTemplate() {
     const ck = templateCode || ('biz:' + bizType)
     if (templateCache[ck]) return templateCache[ck]
     try {
+      // silent：本调用自带内置兜底降级，失败由 catch 走降级路径，不叠加全局错误弹窗
       const url = templateCode
-        ? `/masterdata/print/template/${templateCode}`
-        : `/masterdata/print/template/biz/${bizType}`
-      const res = await request.get(url)
-      const data = res?.data
+        ? `/tenant/masterdata/print/template/${templateCode}`
+        : `/tenant/masterdata/print/template/biz/${bizType}`
+      const res = await request.get(url, { silent: true })
+      // http 拦截器已解包 body.data，这里拿到的就是载荷本身
+      const data = res
       let tpl = Array.isArray(data) ? data[0] : data
       if (!tpl) throw new Error('后端未返回模板')
       templateCache[ck] = tpl
@@ -121,8 +125,10 @@ export function usePrintTemplate() {
       data,
       renderHtml: true,
     }
-    const res = await request.post('/masterdata/print/render', body)
-    const result = res?.data
+    // silent：渲染失败由调用方（打印弹窗）统一提示，避免与全局错误弹窗叠加
+    const res = await request.post('/tenant/masterdata/print/render', body, { silent: true })
+    // http 拦截器已解包 body.data，这里拿到的就是载荷本身
+    const result = res
     // 传 setCode 时后端返回数组
     if (Array.isArray(result)) {
       const blockedList = result.filter((r) => r.blocked)

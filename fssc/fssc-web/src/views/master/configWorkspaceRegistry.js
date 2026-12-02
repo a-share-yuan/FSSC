@@ -32,6 +32,7 @@ import BudgetScheme from '../budget/BudgetScheme.vue'
 import BudgetAdjust from '../budget/BudgetAdjust.vue'
 import BudgetOccupy from '../budget/BudgetOccupy.vue'
 import BudgetParam from '../budget/BudgetParam.vue'
+import BudgetActualImport from '../budget/BudgetActualImport.vue'
 // 税务管理：五个页签共用既有 gl:tax* 权限码，零新权限点
 import TaxProvisionRule from '../glex/TaxProvisionRule.vue'
 import TaxProvision from '../glex/TaxProvision.vue'
@@ -85,6 +86,9 @@ export const CONFIG_GROUPS = {
       { key: 'itemCashMap', label: '费用-现金流量映射', comp: MasterConfigTable, props: { configKey: 'itemCashMap' } },
       { key: 'incomeExpense', label: '收支设置', comp: MasterConfigTable, props: { configKey: 'incomeExpense' } },
       { key: 'glConfig', label: '记账配置', comp: MasterConfigTable, props: { configKey: 'glConfig' } },
+      // OPT-19 资金计划项目＋公司映射：新权限码门控（同 contractType 先例），无码角色不渲染页签
+      { key: 'fundProject', label: '资金计划项目', comp: MasterConfigTable, props: { configKey: 'fundProject' }, perm: 'md:fundproject:list' },
+      { key: 'fundProjectMap', label: '公司-资金项目映射', comp: MasterConfigTable, props: { configKey: 'fundProjectMap' }, perm: 'md:fundprojectmap:list' },
     ],
   },
   org: {
@@ -205,7 +209,7 @@ export const CONFIG_GROUPS = {
   },
   budgetManage: {
     title: '预算管理',
-    sub: '科目 · 方案 · 调整 · 占用 · 口径',
+    sub: '科目 · 方案 · 调整 · 占用 · 口径 · 实际数导入',
     tabs: [
       { key: 'item', label: '预算科目', comp: BudgetItem, perm: 'budget:item:list' },
       { key: 'scheme', label: '预算方案', comp: BudgetScheme, perm: 'budget:scheme:list' },
@@ -213,6 +217,8 @@ export const CONFIG_GROUPS = {
       { key: 'occupy', label: '预算占用', comp: BudgetOccupy, perm: 'budget:occupy:list' },
       // 口径开关：预提/待摊是否占预算、合同是否占预算（缺省开＝改造前行为）
       { key: 'param', label: '预算口径', comp: BudgetParam, perm: 'budget:scheme:list' },
+      // 实际数导入：CSV 预览校验后调既有 /actual/import 扣减已用，与后端同按 budget:item:create 门控
+      { key: 'actual-import', label: '实际数导入', comp: BudgetActualImport, perm: 'budget:item:create' },
     ],
   },
   // 税务管理：申报台账 / 风险指标两块后端早有、前端无门，

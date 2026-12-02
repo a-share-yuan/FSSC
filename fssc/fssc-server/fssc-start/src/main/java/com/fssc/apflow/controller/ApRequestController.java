@@ -8,7 +8,6 @@ import com.fssc.arflow.service.ArReceiptExcelService;
 import com.fssc.common.core.Result;
 import com.fssc.common.core.PageResult;
 import com.fssc.framework.log.OperLog;
-import com.fssc.framework.security.UserContext;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -166,12 +165,11 @@ public class ApRequestController {
                                                   @RequestParam(required = false, defaultValue = "PLAN_PAYMENT") String reqType,
                                                   @RequestParam(required = false) Long companyId) {
         ApPlanExcelService.ParseResult parsed = planExcelService.parse(file);
-        Long importCompanyId = companyId != null ? companyId : UserContext.requireCompanyId();
         List<Map<String, Object>> bills = new ArrayList<>();
         for (Map<String, Object> row : parsed.rows()) {
             ApServiceRequest r = new ApServiceRequest();
             r.setReqType(reqType);
-            r.setCompanyId(importCompanyId);
+            r.setCompanyId(companyId == null ? 1L : companyId);
             r.setInvoiceNo(String.valueOf(row.get("invoiceNo")));
             r.setSbu((String) row.get("sbu"));
             r.setVendorName((String) row.get("vendorName"));

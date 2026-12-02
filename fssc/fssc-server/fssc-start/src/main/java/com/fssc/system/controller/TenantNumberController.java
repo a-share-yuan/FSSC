@@ -6,6 +6,7 @@ import com.fssc.common.core.Result;
 import com.fssc.framework.log.OperLog;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import com.fssc.system.entity.SysNumberRule;
+import com.fssc.system.entity.SysNumberRuleSeg;
 import com.fssc.system.service.NumberRuleService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 
 /** 单据编号规则（/api/tenant/system/number/**）。 */
@@ -60,6 +62,22 @@ public class TenantNumberController {
     @PostMapping("/rule/{id}/delete")
     public Result<Void> delete(@PathVariable Long id) {
         numberRuleService.delete(id);
+        return Result.success();
+    }
+
+    /** 段定义查询（多段引擎；空列表＝该规则走单段逻辑） */
+    @RequiresPerm("system:number:list")
+    @GetMapping("/rule/{id}/segs")
+    public Result<List<SysNumberRuleSeg>> segs(@PathVariable Long id) {
+        return Result.success(numberRuleService.segs(id));
+    }
+
+    /** 段定义全量保存（空列表＝清除段定义，回退单段逻辑） */
+    @RequiresPerm("system:number:update")
+    @OperLog(module = "SYSTEM_NUMBER", operType = "UPDATE", desc = "保存编号规则段定义")
+    @PostMapping("/rule/{id}/segs")
+    public Result<Void> saveSegs(@PathVariable Long id, @RequestBody List<SysNumberRuleSeg> segs) {
+        numberRuleService.saveSegs(id, segs);
         return Result.success();
     }
 

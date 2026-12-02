@@ -60,6 +60,22 @@
                   </el-timeline-item>
                 </el-timeline>
               </div>
+              <!-- 流程图：只读预览 + 运行状态标色（已办绿/当前蓝/驳回红），点开才加载 -->
+              <div class="flow-diagram-entry">
+                <el-button link type="primary" size="small" @click="toggleDiagram(row)">
+                  {{ diagramOpen[row.taskId] ? '收起流程图' : '展开流程图' }}
+                </el-button>
+              </div>
+              <div v-if="diagramOpen[row.taskId]" class="flow-diagram">
+                <div v-if="diagramState[row.taskId] === 'loading'" class="hist-placeholder">流程图加载中…</div>
+                <div v-else-if="diagramState[row.taskId] === 'fail'" class="hist-placeholder">
+                  <span>流程图加载失败：{{ diagramMsg[row.taskId] }}</span>
+                  <el-button link type="primary" size="small" @click="loadDiagram(row, true)">{{ $t('common.retry') }}</el-button>
+                </div>
+                <div v-else-if="diagramState[row.taskId] === 'noinst'" class="hist-placeholder">该任务未关联流程实例，无法展示流程图</div>
+                <div v-else-if="diagramState[row.taskId] === 'empty'" class="hist-placeholder">未找到该流程的流程图，请参考上方审批轨迹</div>
+                <BpmnDesigner v-else readonly :model-value="diagramXml[row.taskId] || ''" :markers="diagramMarkers[row.taskId] || []" />
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -312,7 +328,7 @@
 
 <script setup>
 
-import { onMounted, ref, reactive, h } from 'vue'
+import { onMounted, ref, reactive, h, defineAsyncComponent } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Timer } from '@element-plus/icons-vue'
 import { wfApi, billApi, flowApi, store } from '../../api'
@@ -332,6 +348,8 @@ import { useRouter } from 'vue-router'
 import { goBizPage, normalizeBillType, resolveBillRoute } from '../../utils/bizEntry'
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
+// bpmn-js 体积大，异步分包：不展开流程图的审批人不付这份加载成本
+const BpmnDesigner = defineAsyncComponent(() => import('../../components/BpmnDesigner.vue'))
 // 快捷键
 useKeyboard({
   'ctrl+r': () => load(),
@@ -758,6 +776,48 @@ async function loadHistory(row, force) {
     historyOwner[k] = row.billType || ''
     historyState[k] = 'fail'
     historyMsg[k] = e?.message || '系统未返回具体原因'
+  }
+}
+
+// ===== 展开行流程图（只读预览 + 运行状态标色）=====
+// 按 taskId 记账：同一单据可能有多道并行待办，各自实例不同，不能按 billId 共用
+const diagramOpen = reactive({})
+const diagramState = reactive({})
+const diagramXml = reactive({})
+const diagramMarkers = reactive({})
+const diagramMsg = reactive({})
+const MARKER_BY_STATE = { DONE: 'wf-node-done', CURRENT: 'wf-node-current', REJECTED: 'wf-node-rejected' }
+
+function toggleDiagram(row) {
+  const k = row.taskId
+  diagramOpen[k] = !diagramOpen[k]
+  if (diagramOpen[k] && !diagramState[k]) loadDiagram(row)
+}
+
+async function loadDiagram(row, force) {
+  const k = row.taskId
+  const pi = row.processInstanceId || row.procInstId
+  if (!pi) { diagramState[k] = 'noinst'; return }
+  if (!force && (diagramState[k] === 'loading' || diagramState[k] === 'ok')) return
+  diagramState[k] = 'loading'
+  diagramMsg[k] = ''
+  try {
+    // silent：流程图属辅助信息，失败在展开区如实说明，不弹全局错误
+    const [diagram, chain] = await Promise.all([
+      flowApi.instanceDiagram(pi, { silent: true }),
+      flowApi.chain(pi, { silent: true }),
+    ])
+    const xml = diagram?.bpmnXml || ''
+    if (!xml) { diagramState[k] = 'empty'; return }
+    diagramXml[k] = xml
+    // 节点键在图里不存在时组件侧跳过（老版本实例 fail-open：只展示、不标色）
+    diagramMarkers[k] = (chain || [])
+      .filter((n) => n.nodeKey && MARKER_BY_STATE[n.state])
+      .map((n) => ({ id: n.nodeKey, marker: MARKER_BY_STATE[n.state] }))
+    diagramState[k] = 'ok'
+  } catch (e) {
+    diagramState[k] = 'fail'
+    diagramMsg[k] = e?.message || '系统未返回具体原因'
   }
 }
 
@@ -1331,6 +1391,11 @@ function batchExport() {
 .expand-content { padding: 12px 20px; background: var(--app-hover, #fafafa); }
 .hist-placeholder { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px; color: #909399; }
 .history-detail { margin-top: 12px; max-height: 280px; overflow-y: auto; }
+.flow-diagram-entry { margin-top: 8px; }
+/* 固定高度：BpmnDesigner 的 fit-viewport 需要容器有真实尺寸，撑开式高度会算出 NaN 缩放 */
+.flow-diagram { margin-top: 6px; height: 440px; }
+/* 组件默认画布最小高 420px，加状态栏会超出展开区，这里压低 */
+.flow-diagram :deep(.canvas) { min-height: 300px; }
 .duration-summary { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .dur-badge {
   font-size: 12px; padding: 2px 8px; border-radius: 10px;

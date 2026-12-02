@@ -31,6 +31,9 @@
           <el-button v-permission="'inv:verify'" type="success" size="small" :disabled="!poolSelected.length" @click="verifyBatch">
             批量验真（{{ poolSelected.length }}）
           </el-button>
+          <el-button v-permission="'inv:bind'" type="primary" size="small" plain :loading="autoMatching" @click="runAutoMatch">
+            自动匹配{{ poolSelected.length ? `（${poolSelected.length}）` : '' }}
+          </el-button>
           <el-button v-permission="'inv:audit'" type="warning" size="small" @click="openAudit">{{ $t('invoice.main.Occupation') }}</el-button>
       <!-- inv:export 在 sys_menu 中没有登记（无人持有），故导出按钮随查询权限放开 -->
       <el-button v-permission="'inv:list'" size="small" @click="exportCsv">{{ $t('common.export') }}</el-button>
@@ -148,6 +151,21 @@
             <el-col :span="12"><el-form-item label="币种" prop="currencyCode"><el-select v-model="form.currencyCode" style="width: 100%">
 <el-option v-for="o in currencyOptions" :key="o.value" :label="currencyLabel(o.value, 'name-code')" :value="o.value" />
 </el-select></el-form-item></el-col>
+            <el-col :span="12">
+              <el-form-item label="发票介质">
+                <el-select v-model="form.medium" style="width: 100%">
+                  <el-option label="数电" value="DIGITAL" />
+                  <el-option label="纸质" value="PAPER" />
+                </el-select>
+                <div class="field-tip">纸质票可在「实物发票台账」登记保管信息与到期日</div>
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="抵扣到期日">
+                <el-date-picker v-model="form.expireDate" type="date" value-format="YYYY-MM-DD"
+                                placeholder="认证/抵扣到期日（可空）" style="width: 100%" clearable />
+              </el-form-item>
+            </el-col>
             <el-col :span="24"><el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="2" maxlength="500" show-word-limit /></el-form-item></el-col>
           </el-row>
           <el-form-item>
@@ -179,7 +197,13 @@
               </el-form-item>
             </el-col>
             <el-col :span="12"><el-form-item label="销售方名称" prop="sellerName"><el-input v-model="issueForm.sellerName" /></el-form-item></el-col>
-            <el-col :span="12"><el-form-item label="购买方名称" prop="invoiceTitle"><el-input v-model="issueForm.invoiceTitle" /></el-form-item></el-col>
+            <!-- 购买方从客户档案选择（2026-12-01）：原来这里是自由文本框，后端按名称精确匹配、
+                 查不到就在审批通过时 INSERT 一条新客户 —— 一户多档、应收按 customer_id 分裂（D-G3-18）。
+                 现在只认档案：选定后抬头/税号自动带出，后端按 customerId 落库。 -->
+            <el-col :span="12"><el-form-item label="购买方" prop="customerId">
+              <CustomerSelect v-model="issueForm.customerId" value-key="id" :clearable="false"
+                placeholder="搜索并选择客户档案" @change="onBuyerChange" />
+            </el-form-item></el-col>
             <el-col :span="12"><el-form-item label="开票日期" prop="invoiceDate"><el-date-picker v-model="issueForm.invoiceDate" type="date" value-format="YYYY-MM-DD" :disabled-date="(d) => d.getTime() > Date.now()" style="width: 100%" /></el-form-item></el-col>
             <el-col :span="12"><el-form-item label="未税金额" prop="netAmount"><el-input-number v-model="issueForm.netAmount" :min="0" :precision="2" style="width: 100%" @change="syncIssueAmount" /></el-form-item></el-col>
             <el-col :span="12"><el-form-item label="税额" prop="taxAmount"><el-input-number v-model="issueForm.taxAmount" :min="0" :precision="2" style="width: 100%" @change="syncIssueAmount" /></el-form-item></el-col>
@@ -330,6 +354,50 @@
         <el-button @click="auditVis = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <!-- 批量自动匹配结果：命中/待确认/落选原因逐票列示 -->
+    <el-dialog v-model="autoMatchVis" title="自动匹配结果" width="860px" destroy-on-close>
+      <div v-if="autoMatchResult" style="display:flex; gap:12px; margin-bottom:10px; align-items:center">
+        <el-tag type="success">自动勾稽 {{ autoMatchResult.matched }} 张</el-tag>
+        <el-tag type="warning">待确认 {{ autoMatchResult.pending }} 张</el-tag>
+        <el-tag type="info">未命中/异常 {{ autoMatchResult.rejected }} 张</el-tag>
+        <span style="color:#909399; font-size:12px">唯一命中已自动勾稽；多命中不自动绑定，请展开候选后人工「关联单据」</span>
+      </div>
+      <el-table v-if="autoMatchResult" :data="autoMatchResult.items" size="small" border stripe max-height="420" empty-text="没有可匹配的发票">
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <div style="padding: 4px 16px">
+              <el-table v-if="row.candidates && row.candidates.length" :data="row.candidates" size="small" border>
+                <el-table-column prop="billNo" label="单据号" width="160" show-overflow-tooltip />
+                <el-table-column prop="title" label="标题" min-width="140" show-overflow-tooltip />
+                <el-table-column prop="invoiceGap" label="发票缺口" width="110" align="right">
+                  <template #default="{ row: c }">{{ fmt(c.invoiceGap) }}</template>
+                </el-table-column>
+                <el-table-column prop="reason" label="落选原因" min-width="220" show-overflow-tooltip />
+              </el-table>
+              <span v-else style="color:#909399">无候选明细</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="invoiceNo" label="发票号码" width="160" show-overflow-tooltip />
+        <el-table-column prop="amount" label="价税合计" width="110" align="right">
+          <template #default="{ row }">{{ fmt(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column label="结果" width="110" align="center">
+          <template #default="{ row }">
+            <el-tag :type="amResultTag(row.result)" size="small">{{ amResultText(row.result) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="billNo" label="勾稽单据" width="150" show-overflow-tooltip />
+        <el-table-column prop="bindAmount" label="占用金额" width="110" align="right">
+          <template #default="{ row }">{{ row.bindAmount != null ? fmt(row.bindAmount) : '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="message" label="说明" min-width="200" show-overflow-tooltip />
+      </el-table>
+      <template #footer>
+        <el-button @click="autoMatchVis = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </el-card>
   </div>
 <BillTraceDrawer v-model="traceVisible" :bill-id="traceBillId" biz-type="INVOICE_ISSUE" />
@@ -349,13 +417,16 @@ const { rules: bindRules } = useFormRules('INVOICE_BIND')
 // 只挂在本页两个表单上——共享的 formRules 还被「生成报销草稿」弹窗复用，那里没有该字段。
 const invoiceTypeRule = { invoiceType: commonRules.select('请选择发票类型') }
 const entryRules = computed(() => ({ ...formRules.value, ...invoiceTypeRule, ...invoiceAmountMatch(() => form) }))
-const issueRules = computed(() => ({ ...formRules.value, ...invoiceTypeRule, ...invoiceAmountMatch(() => issueForm) }))
+const issueRules = computed(() => ({ ...formRules.value, ...invoiceTypeRule, ...invoiceAmountMatch(() => issueForm),
+  // 购买方必须是客户档案（客户档案是唯一入口）：不选就不许提交，避免后端按名称猜客户
+  customerId: commonRules.required('请选择购买方（客户档案）') }))
 import { onMounted, reactive, ref, watch, computed, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { invoiceApi, billApi, mdApi, userApi, store } from '../../api'
 import { http } from '../../request'
 import FileViewer from '../../components/FileViewer.vue'
+import CustomerSelect from '../../components/common/CustomerSelect.vue'
 import SkeletonList from '../../components/SkeletonList.vue'
 import BillTraceDrawer from '../../components/BillTraceDrawer.vue'
 import { useAutoFill } from '@/composables/useAutoFill'
@@ -451,7 +522,9 @@ watch(() => props.direction, (v) => { if (v) { q.direction = v; loadPool(1) } },
 const form = reactive({ invoiceCode: '', invoiceNo: '', invoiceType: 'VAT_SPECIAL', invoiceNature: 'BLUE', invoiceDate: '',
   // D3：buyerName/buyerTaxNo 与 invoiceTitle/taxNo 语义重复但分属两组列，
   // 补录时必须同时有值，否则按 buyer_name 过滤的报表查不到这张票（详见模板处注释）。
-  sellerName: '', sellerTaxNo: '', invoiceTitle: '', taxNo: '', buyerName: '', buyerTaxNo: '', netAmount: 0, amount: 0, taxAmount: 0, checkCode: '', currencyCode: 'CNY', remark: '' })
+  sellerName: '', sellerTaxNo: '', invoiceTitle: '', taxNo: '', buyerName: '', buyerTaxNo: '', netAmount: 0, amount: 0, taxAmount: 0, checkCode: '', currencyCode: 'CNY', remark: '',
+  // 实物台账维度：介质默认数电；纸质票可填抵扣到期日（到期预警 Job 消费）
+  medium: 'DIGITAL', expireDate: '' })
 // invoiceType 是税局口径的票种（13 类）；invoiceKind 是库内的专票/普票/电子口径（认证抵扣、无纸化判定在用），
 // 两者由同一张票决定，不再让用户选两遍。
 const invoiceTypeOptions = INVOICE_TYPES
@@ -644,6 +717,32 @@ async function verifyBatch() {
   } catch (e) { ElMessage.error(e.message) }
 }
 
+/** 批量自动匹配：勾选进项票优先；未勾选则对全部未占用进项票跑容差匹配（后端唯一命中自动勾稽） */
+const autoMatching = ref(false)
+const autoMatchVis = ref(false)
+const autoMatchResult = ref(null)
+async function runAutoMatch() {
+  const sel = poolSelected.value.filter((r) => dir(r) === 'INPUT')
+  const body = {}
+  if (sel.length) {
+    body.invoiceIds = sel.map((r) => r.id)
+  } else {
+    try {
+      await ElMessageBox.confirm('未勾选发票，将对全部未占用的进项发票执行自动匹配：唯一命中自动勾稽，多命中入待确认清单。继续？', '自动匹配', { type: 'warning' })
+    } catch (e) { return }
+  }
+  autoMatching.value = true
+  try {
+    const r = await invoiceApi.autoMatch(body)
+    autoMatchResult.value = r
+    autoMatchVis.value = true
+    loadPool()
+  } catch (e) { ElMessage.error(e.message || String(e)) }
+  finally { autoMatching.value = false }
+}
+const amResultText = (s) => ({ MATCHED: '已自动勾稽', PENDING: '待确认', REJECTED: '未命中', ERROR: '处理异常' }[s] || s || '—')
+const amResultTag = (s) => ({ MATCHED: 'success', PENDING: 'warning', REJECTED: 'info', ERROR: 'danger' }[s] || 'info')
+
 // 与「销售开票」表单一致：改未税/税额即回算价税合计，省得用户手算后撞服务端「价税不符」
 function syncCreateAmount() {
   form.amount = Number(Number(form.netAmount || 0) + Number(form.taxAmount || 0))
@@ -652,10 +751,17 @@ function syncCreateAmount() {
 // 清空与清校验态必须错开一个 tick：同一 tick 里先 assign 空值再 clearValidate，
 // el-form 会在值变更后的重渲染里重新跑 required 规则，于是"保存成功"紧接着弹出三行必填红字
 // 等 DOM 更新完再清，红字才真的清掉。
+// 2026-11-20 现场复现：只等一个 nextTick 仍会残留三行红字——点【保存补录】时输入框先 blur，
+// blur 触发的校验回调排在清空之后落地。故清空前后各清一次，并在宏任务里再兜一次
+// （blur 的校验 promise 在微任务队列末尾结算，setTimeout 0 一定排在它后面）。
 async function resetForm() {
+  formRef.value?.clearValidate()
   Object.assign(form, { invoiceCode: '', invoiceNo: '', invoiceType: 'VAT_SPECIAL', invoiceNature: 'BLUE', invoiceDate: '',
-    sellerName: '', sellerTaxNo: '', invoiceTitle: '', taxNo: '', buyerName: '', buyerTaxNo: '', netAmount: 0, amount: 0, taxAmount: 0, checkCode: '', currencyCode: 'CNY', remark: '' })
+    sellerName: '', sellerTaxNo: '', invoiceTitle: '', taxNo: '', buyerName: '', buyerTaxNo: '', netAmount: 0, amount: 0, taxAmount: 0, checkCode: '', currencyCode: 'CNY', remark: '',
+    medium: 'DIGITAL', expireDate: '' })
   await nextTick()
+  formRef.value?.clearValidate()
+  await new Promise((r) => setTimeout(r, 0))
   formRef.value?.clearValidate()
 }
 
@@ -688,7 +794,18 @@ async function verifyLast() {
 const issueForm = reactive({
   invoiceNo: '', invoiceType: 'VAT_SPECIAL', sellerName: '', invoiceTitle: '', invoiceDate: '',
   netAmount: 0, taxAmount: 0, amount: 0, currencyCode: 'CNY', remark: '',
+  // 客户档案：customerId 落库用；invoiceTitle/taxNo 与 buyerName/buyerTaxNo 是票面同义两列，选中后一起带出
+  customerId: null, taxNo: '', buyerName: '', buyerTaxNo: '',
 })
+
+/** 选中客户档案后回填票面抬头与税号（票据两套同义列同时写，下游取哪套都一致）。 */
+function onBuyerChange(c) {
+  if (!c) return
+  issueForm.invoiceTitle = c.customerName || ''
+  issueForm.buyerName = c.customerName || ''
+  issueForm.taxNo = c.taxNo || ''
+  issueForm.buyerTaxNo = c.taxNo || ''
+}
 // 提示显示发票号码（原先显示库内自增 id，用户看不懂）
 const lastIssueNo = ref('')
 // 提交即置灰。服务端一次要处理 45 秒上下而 axios 20 秒就超时，按钮不禁用会被连续重试（点几次就打几次服务端）
@@ -697,7 +814,8 @@ const submitting = ref(false)
 function syncIssueAmount() { issueForm.amount = Number(Number(issueForm.netAmount || 0) + Number(issueForm.taxAmount || 0)) }
 function resetIssue() {
   Object.assign(issueForm, { invoiceNo: '', invoiceType: 'VAT_SPECIAL', sellerName: '', invoiceTitle: '', invoiceDate: '',
-    netAmount: 0, taxAmount: 0, amount: 0, currencyCode: 'CNY', remark: '' })
+    netAmount: 0, taxAmount: 0, amount: 0, currencyCode: 'CNY', remark: '',
+    customerId: null, taxNo: '', buyerName: '', buyerTaxNo: '' })
   issueFormRef.value?.clearValidate()
 }
 async function saveIssue() {

@@ -62,6 +62,7 @@ export default [
   { path: 'glex/special/consolidate', component: () => import('../../views/gl/GlSpecial.vue'), props: { tab: 'consolidate' }, meta: { title: '合并报表' } },
   { path: 'glex/special/master', component: () => import('../../views/gl/GlSpecial.vue'), props: { tab: 'master' }, meta: { title: 'GL主数据' } },
   { path: 'glex/tax-refund', component: () => import('../../views/gl/TaxRefund.vue'), meta: { title: '税务退税三场景' } },
+  { path: 'glex/inter-apply', component: () => import('../../views/glex/InterApply.vue'), meta: { title: '内部往来申请' } },
   // 税务管理：计提规则 / 计提 / 申报台账 / 进项认证 / 风险指标收敛为一个工作区五个页签，
   // 复用 ConfigWorkspace 的页签机制，不新建菜单树、不动权限模型（逐页签按既有 gl:tax* 码门控）
   { path: 'tax/workbench', component: () => import('../../views/master/ConfigWorkspace.vue'), props: { group: 'taxManage' }, meta: { title: '税务管理' } },
@@ -83,6 +84,8 @@ export default [
   { path: 'budget/occupy', component: () => import('../../views/budget/BudgetOccupy.vue'), meta: { title: i18n.global.t('dashboard.processNavMap.Budget') } },
   // 预算执行明细查询（期间/部门/科目 → 占用/核销/余额；路由可达即可，菜单可不挂侧边栏）
   { path: 'budget/execution', component: () => import('../../views/budget/BudgetExecution.vue'), meta: { title: i18n.global.t('budget.budgetExecution.Budget') } },
+  // 预算实际数导入（CSV 解析→预览校验→调既有 /actual/import 扣减已用；按 budget:item:create 门控）
+  { path: 'budget/actual-import', component: () => import('../../views/budget/BudgetActualImport.vue'), meta: { title: '预算实际数导入', perms: ['budget:item:create'] } },
   // 报表
   { path: 'report/summary', component: () => import('../../views/finance/ReportSummaryBoard.vue'), meta: { title: '报表预聚合' } },
   // reports 为报表工作台宿主（25 页签），不传 tab；成员深链 /reports/* 保留单页模式
@@ -112,6 +115,7 @@ export default [
   { path: 'reports/cash-flow', component: () => import('../../views/report/Reports.vue'), props: { tab: 'cashFlow' }, meta: { title: i18n.global.t('router.finance.Cash') } },
   { path: 'reports/bank-balance', component: () => import('../../views/report/Reports.vue'), props: { tab: 'bankBalance' }, meta: { title: i18n.global.t('router.finance.Cash2') } },
   { path: 'reports/supplier-pay', component: () => import('../../views/report/Reports.vue'), props: { tab: 'supplierPay' }, meta: { title: i18n.global.t('router.finance.Supplier') } },
+  { path: 'reports/prepay-offset', component: () => import('../../views/report/Reports.vue'), props: { tab: 'prepayOffset' }, meta: { title: '对公待冲销' } },
   { path: 'reports/input-invoice', component: () => import('../../views/report/Reports.vue'), props: { tab: 'inputInvoice' }, meta: { title: i18n.global.t('router.finance.Input') } },
   { path: 'reports/output-invoice', component: () => import('../../views/report/Reports.vue'), props: { tab: 'outputInvoice' }, meta: { title: i18n.global.t('router.finance.Output') } },
   { path: 'reports/tax-burden', component: () => import('../../views/report/Reports.vue'), props: { tab: 'taxBurden' }, meta: { title: i18n.global.t('router.finance.Tax2') } },

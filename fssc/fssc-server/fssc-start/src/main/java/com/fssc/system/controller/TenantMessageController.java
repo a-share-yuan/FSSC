@@ -125,7 +125,7 @@ public class TenantMessageController {
      * 编程式权限判定（/187）：这些端点按「本人视角免码、涉他人视角要码」分叉，
      * 注解 {@code @RequiresPerm} 是方法级一刀切、表达不了这个条件，故就地复刻切面的语义——
      * 通配 {@code *:*:*}（平台超管/租户管理员）视同持有，与 {@code PermissionAspect} 逐字一致，
-     * 免得改了反而把管理员挡在外面。
+     * 免得改了门禁反而把管理员挡在外面。
      */
     private void assertPerm(LoginUser me, String code) {
         Set<String> perms = me == null ? null : me.getPerms();

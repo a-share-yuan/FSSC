@@ -24,10 +24,10 @@
 --   ④ empty_strategy 改动 1 处（SUPPLIER_ADD.Task_1 ERROR→ESCALATE）：ERROR 的代价是"该公司无此岗 ⇒ 单据当场报错卡死"，
 --      而本链 14 个岗位里有 6 个是 COMPANY 范围（DEPT_MANAGER/PROJECT_MANAGER/BASE_GM/PLATE_DIV_LEADER/FIN_MANAGER/
 --      PURCHASE_MANAGER，复核 B 实测 org_scope），62 家公司里必然有零在编人的公司；
---      SKIP 又会把"供应商准入必须有资料"变成无人确认 ⇒ 在用行统一 ESCALATE（沿汇报线兜给上级真人，永不兜 admin）。
+--      SKIP 又会把"供应商准入必须有资料门禁"变成无人确认 ⇒ 在用行统一 ESCALATE（沿汇报线兜给上级真人，永不兜 admin）。
 --      实测改前本族 42 行有 8 行 ERROR（批次 1 定档），其中【在用行仅 1 行】即本条，另 7 行随节点出链原地保留。
 --      与批次 1 定档的偏离是有记录的：现库 POOL 47 行 = 48h/ESCALATE×43 ＋ 24h/ESCALATE×1 ＋ 8h/ERROR×3，
---      三条 ERROR 全是收单扫描（CLAIM/CLAIM_TRAVEL/SETTLE 的 Task_2），本节点不属该性质；§5.9 默认处理行原文
+--      三条 ERROR 全是收单扫描门禁（CLAIM/CLAIM_TRAVEL/SETTLE 的 Task_2），本节点不属该性质；§5.9 默认处理行原文
 --      "ERROR 仅保留给业务上必须报错"。第九族已对 PREPAY.Task_2 做过同向改动（ERROR→ESCALATE）。
 --   ⑤ timeout_action：本族在用 31 行 NOTIFY 由 31 行（100%，与第九族并列批次 2 最大单项违规）
 --      降为 0 行 ⇒ §七 R8（≤30%）达族级规则；实测改前全族 42 行 42 条 NOTIFY（100%），

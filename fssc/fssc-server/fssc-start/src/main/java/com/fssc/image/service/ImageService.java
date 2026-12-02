@@ -7,6 +7,7 @@ import com.fssc.common.core.PageResult;
 import com.fssc.common.exception.BizException;
 import com.fssc.framework.datasource.FsscDataSource;
 import com.fssc.framework.facade.event.BillImageEvent;
+import com.fssc.framework.paging.CountSnapshot;
 import com.fssc.framework.security.UserContext;
 import com.fssc.framework.tenant.TenantContext;
 import com.fssc.image.paging.ImagePageKit;
@@ -94,6 +95,9 @@ public class ImageService {
             imgFileMapper.insert(f);
         }
         publishBillImageEvent(bizType, bizId, "COMPLETE");
+        // 新增批次后「共 N 条」必须立刻 +1：总数走 60 秒 COUNT 快照（见 ImagePageKit），
+        // 不清就是「列表已多出一张卡、页脚还写着上传前的条数」（V5 人工测试 8.1a/DEF-10）。
+        CountSnapshot.invalidateByPrefix("img_batch/");
         return batch.getId();
     }
 
@@ -133,6 +137,8 @@ public class ImageService {
             }
         }
         publishBillImageEvent(bizType, bizId, "COMPLETE");
+        // 同 uploadBatchMulti：写后立刻失效总数快照，避免「列表多了、页脚不涨」
+        CountSnapshot.invalidateByPrefix("img_batch/");
         return batch.getId();
     }
 
@@ -359,6 +365,8 @@ public class ImageService {
         }
         imgFileMapper.delete(new LambdaQueryWrapper<ImgFile>().eq(ImgFile::getBatchId, batchId));
         imgBatchMapper.deleteById(batchId);
+        // 删除同样要失效快照，否则删掉一张卡后页脚还挂着旧条数
+        CountSnapshot.invalidateByPrefix("img_batch/");
         // 关联单据影像状态回退（断点1：改为发布事件，不再直接操作 ExpBillMapper）
         if (batch.getBizId() != null) {
             publishBillImageEvent(batch.getBizType(), batch.getBizId(), "NONE");
@@ -393,6 +401,7 @@ public class ImageService {
             try {
                 no = numberRuleService.next("IMAGE_BATCH");
             } catch (Exception e) {
+                log.warn("[image] IMAGE_BATCH 取号失败，降级时间戳编号: {}", e.getMessage());
                 no = "IMG" + System.currentTimeMillis();
             }
             Long used = imgBatchMapper.countByBatchNoIncludingDeleted(tenantId, no);

@@ -14,6 +14,7 @@ import com.fssc.common.core.ErrorCode;
 import com.fssc.framework.log.OperLog;
 import com.fssc.framework.security.annotation.RequiresPerm;
 import com.fssc.glex.entity.GlMonthClose;
+import com.fssc.glex.mapper.GlMonthCloseMapper;
 import com.fssc.glex.service.GlCloseCheckService;
 import com.fssc.glex.service.GlMonthCloseService;
 import com.fssc.glex.service.GlProfitCarryService;
@@ -42,6 +43,7 @@ public class GlPeriodOpsController {
 
     private final GlMonthCloseService monthCloseService;
     private final GlCloseCheckItemMapper closeCheckItemMapper;
+    private final GlMonthCloseMapper monthCloseMapper;
     private final GlProfitCarryService profitCarryService;
     /** 月结清单里系统可判的 4 项（凭证已过账/税金计提/内部往来/应生成未生成凭证） */
     private final GlCloseCheckService closeCheckService;
@@ -168,11 +170,86 @@ public class GlPeriodOpsController {
     }
 
     /**
-     * 检查校验清单的建/查公司范围与月结 close 逐字对齐（GlMonthCloseService.close：
-     * 显式入参 → 当前登录人的纳税主体）：清单与校验必须落在同一公司，否则校验永远过不去。
+     * 月结看板的任务源：{@code GET /api/tenant/gl/month-end/board?period=202611&companyId=1}
+     *
+     * <p><b>为什么单开一个只读端点（G 全业务验收 G16.1 / P2-19）</b>：看板原先直接复用
+     * 「月结单分页」（{@code gl_month_close}）当任务清单——那是<b>一个公司一个期间一行</b>的
+     * 审批单，而看板要的是「9 项关账检查」的逐项进度。两者粒度不同：月结单 0 行时看板全 0，
+     * 但同期清单其实 9 项都已办结，于是出现「看板全 0 而总账月结 9/9 已办结」的自相矛盾。</p>
+     *
+     * <p>本端点把两份读数并成一份任务列表：清单逐项（moduleName=关账检查清单）＋ 月结单一行
+     * （moduleName=月结单，有则给、无则不造）。<b>只读、不 seed、不勾项</b>——写动作仍在
+     * {@code /close-check/seed} 与 {@code /close-check/check} 上，且要 close 权。</p>
+     *
+     * <p>权限用 {@code gl:monthclose:list}（与看板同码）：看板是给财务/共享岗看进度的，
+     * 不该因为「没有结账权」而看不到——结账权 {@code gl:monthclose:close} 只控制勾项与结账。</p>
+     */
+    @RequiresPerm("gl:monthclose:list")
+    @GetMapping("/month-end/board")
+    public Result<List<Map<String, Object>>> monthEndBoard(
+            @RequestParam String period,
+            @RequestParam(required = false) Long companyId) {
+        String p = normalizePeriod(period);
+        Long cid = resolveCheckCompany(companyId);
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        // ① 关账检查清单（9 项）——看板的主任务源
+        List<GlCloseCheckItem> items = closeCheckItemMapper.selectList(
+                new LambdaQueryWrapper<GlCloseCheckItem>()
+                        .eq(GlCloseCheckItem::getCompanyId, cid)
+                        .eq(GlCloseCheckItem::getPeriod, p)
+                        .orderByAsc(GlCloseCheckItem::getId));
+        for (GlCloseCheckItem it : items) {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            boolean done = "DONE".equalsIgnoreCase(String.valueOf(it.getStatus()));
+            row.put("id", "chk-" + it.getId());
+            row.put("moduleName", "关账检查清单");
+            row.put("taskName", GlCloseCheckService.displayName(it.getItemName()));
+            row.put("owner", it.getOwnerRole());
+            row.put("planDate", it.getPlanTime() == null ? null : it.getPlanTime().toLocalDate().toString());
+            row.put("actualDate", it.getCheckTime() == null ? null : it.getCheckTime().toLocalDate().toString());
+            row.put("status", done ? "done" : "pending");
+            row.put("period", p);
+            out.add(row);
+        }
+        // ② 月结单（同期间同公司，最多一行）——有则作为「月结单」任务挂上，没有不伪造
+        List<GlMonthClose> closes = monthCloseMapper.selectList(
+                new LambdaQueryWrapper<GlMonthClose>()
+                        .eq(GlMonthClose::getCompanyId, cid)
+                        .eq(GlMonthClose::getPeriod, p)
+                        .orderByDesc(GlMonthClose::getId));
+        if (!closes.isEmpty()) {
+            GlMonthClose mc = closes.get(0);
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("id", "mc-" + mc.getId());
+            row.put("moduleName", "月结单");
+            row.put("taskName", mc.getCloseNo());
+            row.put("owner", "FIN_GL");
+            row.put("planDate", mc.getCreateTime() == null ? null : mc.getCreateTime().toLocalDate().toString());
+            row.put("actualDate", mc.getUpdateTime() == null ? null : mc.getUpdateTime().toLocalDate().toString());
+            row.put("status", "CLOSED".equalsIgnoreCase(String.valueOf(mc.getStatus())) ? "done" : "doing");
+            row.put("period", p);
+            out.add(row);
+        }
+        // ③ 反馈口径：期间无清单时看板不能静默显示 0，要让页面能说清「本期尚未生成清单」
+        return Result.success(out);
+    }
+
+    /** 看板期间入参容忍 {@code yyyy-MM} 与 {@code yyyyMM} 两种写法，库内统一 6 位 */
+    private String normalizePeriod(String period) {
+        String raw = period == null ? "" : period.trim().replace("-", "").replace("/", "");
+        if (!raw.matches("\\d{6}")) {
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "会计期间格式不正确，应为 yyyyMM 或 yyyy-MM（如 202611 / 2026-11）");
+        }
+        return raw;
+    }
+
+    /**
+     * 检查校验清单的建/查公司范围与月结 close 逐字对齐（GlMonthCloseService:248 comp = companyId != null ? companyId : 1L）：
+     * 显式入参 → 1。此处若改成取登录主体公司，清单会建在 A 公司、校验口查的是 B 公司，校验永远过不去。
      */
     private Long resolveCheckCompany(Long companyId) {
-        return companyId != null ? companyId : UserContext.requireCompanyId();
+        return companyId != null ? companyId : 1L;
     }
 
     /** 期间必输且必须是 6 位 yyyyMM（gl_close_check_item.period varchar(6)，与月结入库规则一致） */
