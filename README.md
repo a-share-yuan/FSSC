@@ -190,6 +190,8 @@ cd ../fssc-web && npm install && npm run dev
 
 另见：端口、双库路由、数据源路由键、OCR/银企 mock 通道、启动失败排查 → **[`docs/快速上手.md`](docs/快速上手.md)**
 
+Windows 部署机上直接运行 jar 与构建产物的启动脚本、环境变量模板与自检脚本见 [`deploy-examples/`](deploy-examples/)。
+
 ## 技术栈
 
 **后端**：Spring Boot 4.1.0 · Spring MVC + 自研 `JwtAuthFilter` · MyBatis-Plus 3.5.15（含 JSqlParser 租户拦截）· Flowable 8.0.0（BPMN）· jjwt 0.12.6 · Lombok 1.18.46 · commons-lang3 3.17.0 · springdoc-openapi 3.1.0（`/swagger-ui.html`）· Actuator + Micrometer/Prometheus · 多路由键数据源 HikariCP（影像分库，档案/发票/只读副本就位待开）· 可选 Redis（`com.fssc.framework.spi.DistributedState` 可插拔）

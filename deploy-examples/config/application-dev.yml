@@ -1,0 +1,20 @@
+# ============================================================================
+# 外部覆盖配置（dev profile）
+# 目的：jar 内 application-dev.yml 的 jdbc-url 指向固定地址，
+#       导致换环境后连库超时、整个上下文起不来。
+# Spring Boot 配置优先级：./config/ > ./ > jar 内 classpath，故本文件覆盖 jar 内的 jdbc-url。
+# 只需写要覆盖的键，其余配置仍从 jar 内读取。
+# 数据库：FSSC 与数据库同机时走本机回环 127.0.0.1:3306。
+# ============================================================================
+fssc:
+  datasource:
+    master:
+      jdbc-url: jdbc:mysql://127.0.0.1:3306/fssc?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_general_ci&serverTimezone=Asia/Shanghai&nullCatalogMeansCurrent=true&allowPublicKeyRetrieval=true&useSSL=false&connectTimeout=10000
+      username: root
+      password: ${FSSC_DB_PASSWORD:请改为实际口令}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+    image:
+      jdbc-url: jdbc:mysql://127.0.0.1:3306/fssc_image?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_general_ci&serverTimezone=Asia/Shanghai&nullCatalogMeansCurrent=true&allowPublicKeyRetrieval=true&useSSL=false&connectTimeout=10000
+      username: root
+      password: ${FSSC_DB_PASSWORD:请改为实际口令}
+      driver-class-name: com.mysql.cj.jdbc.Driver
