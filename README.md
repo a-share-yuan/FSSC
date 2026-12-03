@@ -28,7 +28,7 @@
 
 - **Internationalisation is wired up and the UI text is extracted.** `fssc/fssc-web/package.json` depends on `vue-i18n`, `fssc/fssc-web/src/i18n/index.js` builds the instance, `main.js` registers it plus a global `LocaleSwitch`, and `src/i18n/locales/{zh-CN,en-US}.js` carry 4,948 keys each. Measured on this snapshot: 175 of 268 `.vue`/`.js` files under `src/` call `$t()`/`t()`/`useI18n()` (7,715 call sites) — every user-visible string in templates (labels, placeholders, table columns, button captions, dialog titles) and in the script layer (toasts, confirmations, table-column definitions) is routed through the locale files. The remaining Chinese literals are source comments, log text, data dictionaries (`enums.js`, `billStatus.js`, `permMappings.js`) and the bpmn-js canvas patch — none of which are interface copy. `scripts/i18n_check.py` gates this in CI: key-set alignment, dangling references, dynamic-key splicing, message compilation and a hard-coded-Chinese baseline that may only go down, never up.
 - **Source-only release.** The front-end package keeps `"private": true`; there is no npm package and no hosted demo. You build and run it yourself — from source (`mvn spring-boot:run` on `fssc/fssc-server/fssc-start`, `npm run dev` on `fssc/fssc-web`) or as a jar (`mvn package` then `java -jar`). See "Three steps to run it" above.
-- **Database bootstrap = one full database dump.** `db/Dump<导出日期>/` (326 files: 325 one-table-per-file dumps plus a routines file, ≈6.9 MB) is the supported way to create the databases; import it as `db/README.md` describes. Only one slice of incremental SQL is published: `db/upgrade/` carries the paired apply/rollback scripts for **v1.0.0 → v1.2.1** (structure, parameters, menus, seeds) — older per-version scripts stay unpublished, and there is no Flyway/Liquibase. The dump is a **clean** drill database: master data, menus, permissions and process definitions are populated, but it holds **no** business documents (`exp_bill` / `op_voucher` / `wf_instance` are empty), and the 2.2 MB in `act_ge_bytearray` is 190 BPMN definitions plus 183 diagrams, not uploaded attachments.
+- **Database bootstrap = one full database dump.** `db/Dump<导出日期>/` (326 files: 325 one-table-per-file dumps plus a routines file, ≈6.9 MB) is the supported way to create the databases; import it as `db/README.md` describes. Only one slice of incremental SQL is published: `db/upgrade/` carries the paired apply/rollback scripts for **v1.0.0 → v1.2.2** (structure, parameters, menus, seeds) — older per-version scripts stay unpublished, and there is no Flyway/Liquibase. The dump is a **clean** drill database: master data, menus, permissions and process definitions are populated, but it holds **no** business documents (`exp_bill` / `op_voucher` / `wf_instance` are empty), and the 2.2 MB in `act_ge_bytearray` is 190 BPMN definitions plus 183 diagrams, not uploaded attachments.
 - The declared JDK is pinned to **26**, a non-LTS release whose end of availability has already passed; the maintainers have adjudicated a move to the current LTS line but have not run that build yet — that migration is not yet verified by a build.
 - This code has been hardened through long manual business drills; treat documented behaviour as *documented*, not *guaranteed*. Each doc states which claims were measured and which were only read off the code.
 
@@ -36,18 +36,24 @@
 
 ---
 
-## 本次更新（v1.2.2）
+## 本次更新（v1.2.3）
 
-本版刷新了建库快照，并补上存货链路缺的一张主数据表。
+本版以程序能力为主：接入与扩展通道、业务审批收口、资金台账和一批业务修正。
 
-- **仓库主数据**：新增 `md_warehouse` 表与两枚默认仓种子（上海总部主仓、昆山车间仓），`md_inventory.warehouse_id` 回填到本公司默认仓；存货领用／处置／入库不再因「请选择仓库」发不起来。未指定仓库时后端回落到默认仓并记日志。
-- **建库快照刷新**：`db/Dump20261114/`（338 个文件 / 337 张表 / 约 7 MB），结构、菜单、流程定义与主数据含本期全部变更，业务单据为空；`act_ge_bytearray` 约 808 KB，随附 BPMN 定义与流程图（流程定义 44 条、流程模型 43 个）。
-- **升级脚本**：`db/upgrade/` 补入 `V1.6.101`（仓库主数据，成对带 rollback），不能重导库的环境按序补跑即可获得同一结构。
-- **文档**：`db/README.md`、`docs/数据模型.md`、`docs/部署手册.md` 与 `readme.txt` 的日期、枚数、体积同步更新。
+- **统一身份接入**：新增 `/api/auth/sso/**`，OIDC 协议实现可插拔，配置从 `sys_config` 读取；state 防 CSRF、身份字段映射本地账号，外部身份不自动建号。
+- **审批扩展点**：新增待办行后处理与审批前／后钩子，实现为 Spring Bean 即生效；前置钩子可阻断审批，后置钩子只记日志，无实现时行为不变。
+- **通知异步化**：站内信仍同步必达，外部消息渠道写 `sys_notify_outbox` 由定时任务投递；`notify.async.enabled=false` 可回退为同步发送。
+- **跨组织费用分摊**：`/api/tenant/expense/cost-share` 按比例或金额合计校验，申请→审批→生成目标组织报销草稿，撤回／驳回／重提状态完整。
+- **发票变更与交接**：补录票金额更正收口为 `INV_CHANGE` 审批，未审批不改值；纸质票交接须接收方本人确认才更新保管台账；新增实物台账与异常发票扫描告警。
+- **内部往来与预提核销**：内部往来申请走发起→内部审批→对方确认→期末抵消，仅已确认对进入抵消；预提／待摊可下推报销草稿并登记核销台账。
+- **开放通道**：新增档案桥接 `/api/archive-bridge/**`（HMAC 验签，租户头参与签名，裸对象契约）、组织人员入站同步 `/api/open/ext-sync/push`（幂等写入）、商超版结算金额绑定与确认后回传 `/api/open/linku-market/**`。
+- **银企异步查询**：`fssc.bank.async.enabled` 默认关闭，开启后登记异步请求并轮询，同步付款主链不变。
+- **资金与台账**：新增资金计划项目／映射主数据、付款批次草稿态拆分（子批各自审批出证）、凭证台账借贷合计与关键字检索、对公预付待冲销汇总／明细导出。
+- **业务修正**：借款在贷余额统一读口径并接上额度强控；月结红字冲销与零金额过账不再卡死；新增／编辑单据由服务端写公司归属；供应商核准同步往来单位档案，开票严格按客户档案解析购买方；表单配置发布追加版本快照。
 
-> 数据库提醒：`db/Dump20261114/` 已含本期全部结构（含 `pf_tenant.op_mode`、`FC_WF_CONFIG`、表单平台配置与 `md_warehouse`），新建库导入这一份即可直接换上 1.2.2 的 jar。`db/upgrade/` 只用于**已经在跑、不能重导库**的环境，按其中的顺序补跑 v1.0.0 → v1.2.2 增量。
+> 数据库提醒：本期结构、菜单、参数与种子脚本在 `fssc/fssc-server/sql/`（`V1.6.110`～`V1.6.139` 等，成对带 rollback）。已有库按序号补跑后再换 1.2.3 的 jar；新建库先按 `db/README.md` 导入整库 dump，再补跑本期脚本。`db/upgrade/` 仍是 v1.0.0 → v1.2.2 的历史增量，不含本期新增表。
 
-逐条变更见 [`CHANGELOG.md`](CHANGELOG.md) 的 1.2.2 条目。
+逐条变更见 [`CHANGELOG.md`](CHANGELOG.md) 的 1.2.3 条目。
 
 ## 30 秒看懂：这是什么
 
