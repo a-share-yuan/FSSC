@@ -7,7 +7,7 @@
 #   ③ cd ../docker && docker compose up -d --build
 #   ④ 浏览器 http://localhost:8080 —— 租户 DEMO1，账号 admin 或 100001，口令 123456
 #
-# 首轮 up 会等 MySQL 把 db/Dump*/ 的整库 dump 导完（实测 fssc 317 张表 + fssc_image 6 张表），
+# 首轮 up 会等 MySQL 把 db/Dump*/ 的整库 dump 导完（实测 fssc 388 张表 + fssc_image 6 张表），
 # 机械快慢不同约 3~10 分钟；backend 挂在 db 的健康检查上，导完才启动，不用手工等。
 # 停：docker compose down（加 -v 才会连库数据一起清掉，下次 up 重新导入 dump）。
 # ============================================================================
@@ -29,14 +29,14 @@ services:
       # 整库 dump 一表一文件，每个文件自带 CREATE DATABASE + USE + SET FOREIGN_KEY_CHECKS=0，
       # 所以整个目录直接挂进 initdb 即可，文件先后不影响成败。换演示数据版本只改 .env 的 FSSC_DUMP_DIR。
       # 注意：initdb 只在 db-data 卷为空时执行一次；想重导就 docker compose down -v 再 up。
-      - ${FSSC_DUMP_DIR:-../../db/Dump20261102}:/docker-entrypoint-initdb.d:ro
+      - ${FSSC_DUMP_DIR:-../../db/Dump20261202}:/docker-entrypoint-initdb.d:ro
     ports:
       - "127.0.0.1:3306:3306"          # 只绑回环：供本机客户端排查，不对局域网开放
     healthcheck:
       # 判据用"关键表是否真的落齐"，不用 mysqladmin ping —— 官方镜像在导入期间会先起一个
       # 临时服务器，ping 早就通了而 schema 还是空的，backend 赶上这个窗口启动就会撞空库。
       # 挑三张标志性表而不是数总表量：换一份 Dump 目录（表数会变）也不用回来改这里。
-      # 当前这份 dump 实测 fssc 317 张表 + fssc_image 6 张表。
+      # 当前这份 dump 实测 fssc 388 张表 + fssc_image 6 张表。
       test: ["CMD-SHELL", "mysql -uroot -p\"$$MYSQL_ROOT_PASSWORD\" -N -e \"SELECT COUNT(*) FROM information_schema.tables WHERE (table_schema='fssc' AND table_name IN ('sys_menu','wf_model')) OR (table_schema='fssc_image' AND table_name='img_file')\" 2>/dev/null | grep -q 3"]
       interval: 10s
       timeout: 10s
