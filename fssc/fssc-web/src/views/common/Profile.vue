@@ -413,9 +413,9 @@ const payeeVisible = ref(false)
 const payeeFormRef = ref(null)
 const payeeForm = ref({})
 const payeeRules = {
-  payeeName: [{ required: true, message: '请输入开户名', trigger: 'blur' }],
-  bankName: [{ required: true, message: '请输入开户行', trigger: 'blur' }],
-  bankAccount: [{ required: true, message: '请输入银行账号', trigger: 'blur' }, ...commonRules.bankAccount()],
+  payeeName: [{ required: true, message: '请输入开户名' }],
+  bankName: [{ required: true, message: '请输入开户行' }],
+  bankAccount: [{ required: true, message: '请输入银行账号' }, ...commonRules.bankAccount()],
   bankCode: commonRules.bankCode(),
 }
 
